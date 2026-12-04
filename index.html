@@ -36,9 +36,12 @@
     -webkit-backdrop-filter: blur(14px);
     backdrop-filter: blur(14px);
   }
+  /* en-tête sur une ligne, comme le panneau des outils : ← (retour à Digital tools), puis le titre */
+  header { display: flex; align-items: center; }
   h1 {
+    flex: 1;
     margin: 0;
-    padding: 10px;
+    padding: 10px 10px 10px 0;
     font-size: 13px;
     font-weight: 400;
   }
@@ -54,6 +57,7 @@
     text-decoration: none;
   }
   a:hover, a:focus-visible { background: rgba(255, 255, 255, 0.08); outline: none; }
+  a.back { display: block; padding: 10px; }
   .date { opacity: 0.5; }
   /* description : sous le nom, sur toute la largeur restante */
   .desc { grid-column: 2 / -1; margin-top: -6px; opacity: 0.5; }
@@ -61,7 +65,10 @@
 </head>
 <body>
 <main>
-  <h1>Versions</h1>
+  <header>
+    <a class="back" href="https://logival2.github.io/digital_js_tools/" title="Back to Digital tools" aria-label="Back to Digital tools">←</a>
+    <h1>Versions</h1>
+  </header>
   <ol>
     <li><a href="tools_spectre_000/"><span>V1</span><span>Spectral travel</span><span class="date">27.11.2026 →</span><span class="desc">Travelling inside the 3D spectrogram of a sound</span></a></li>
     <li><a href="tools_gausian_000/"><span>V2</span><span>Gaussian splats</span><span class="date">03.12.2026 →</span><span class="desc">Gaussian splat experiments in JS</span></a></li>
