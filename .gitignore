@@ -8,3 +8,9 @@ desktop.ini
 
 # Outils de développement
 .impeccable/
+
+# Références visuelles, jamais publiées
+*/inspi/
+
+# Splats lourds (plusieurs centaines de Mo), copiés à la main dans chaque outil
+*/data/*.ply

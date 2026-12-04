@@ -1,0 +1,1129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Gaussian splats 001</title>
+<!-- interface commune des outils (verre, typo, sliders), copiée dans le dossier de l'outil pour qu'il s'ouvre seul, puis la mise en page propre à l'outil -->
+<link rel="stylesheet" href="ui/ui_001.css" />
+<link rel="stylesheet" href="style.css" />
+<script defer src="ui/ui_001.js"></script>
+<!-- Spark (rendu de gaussian splats pour three.js) demande three ≥ 0.180 -->
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+  "@sparkjsdev/spark": "https://cdn.jsdelivr.net/npm/@sparkjsdev/spark@2.4.0/dist/spark.module.js"
+} }
+</script>
+</head>
+<body data-mobile="ok" data-layout="fullscreen">
+
+<canvas id="gl"></canvas>
+<p id="status" class="mono">Loading…</p>
+
+<!-- Panneau latéral
+     Principe (001) : on écoute la jungle ; ce qui ressort du fond sonore (un cri, un appel) devient une lumière,
+     posée dans la forêt autour de nous, dans la direction d'où vient le son. L'espace n'apparaît que là où ça sonne.
+     Lecture du fichier : un fichier .ply de gaussian splatting (format INRIA : position, couleur, opacité, taille,
+     rotation de chaque gaussienne) est lu dans le navigateur, puis montré soit en splats (rendu complet,
+     chaque gaussienne est une tache orientée et transparente), soit en nuage de points (un point par centre). -->
+<aside id="panel">
+
+  <header id="panelHead">
+    <a class="backLink" href="../" title="Back to all tools">←</a>
+    <h1 id="miniTitle">Gaussian splats 001</h1>
+    <button id="foldBtn" type="button" title="Fold or unfold every section">+</button>
+  </header>
+
+  <!-- Fichier : le splat par défaut, ou n'importe quel .ply déposé -->
+  <div class="section">
+    <h2>File</h2>
+    <div id="loadRow">
+      <button id="loadBtn" type="button" title="Any 3DGS .ply file · or drop it on the image">Load .ply</button>
+      <button id="exportBtn" type="button" title="Image of the current view · P">PNG</button>
+    </div>
+    <input id="fileInput" type="file" accept=".ply" hidden />
+    <div id="progress"><i></i></div>
+    <p class="hint" id="fileInfo"></p>
+  </div>
+
+  <!-- Rendu : splats ou points -->
+  <div class="section">
+    <h2>View</h2>
+    <div class="row">
+      <label for="mode">Mode</label>
+      <select id="mode" class="asPills">
+        <option value="splats" selected>Splats</option>
+        <option value="points">Points</option>
+      </select>
+    </div>
+    <div class="row">
+      <label for="sh" title="Colour that changes with the viewing angle (spherical harmonics) · 0 = flat colour">View colour</label>
+      <select id="sh" class="asPills">
+        <option value="0">0</option>
+        <option value="1">1</option>
+        <option value="2">2</option>
+        <option value="3" selected>3</option>
+      </select>
+    </div>
+    <div class="row"><label for="fov" title="Lens angle">FOV</label><input id="fov" type="range" min="20" max="120" step="1" value="70" /></div>
+    <label class="check" title="The file is in COLMAP axes (Y down, Z forward): turn it upright"><input id="flip" type="checkbox" checked /><span>Upright</span></label>
+  </div>
+
+  <!-- Points : taille, et tri des gaussiennes (les parasites flous sont grands et peu opaques) -->
+  <div class="section">
+    <h2>Points</h2>
+    <div class="row"><label for="size" title="Size of a point, in pixels">Size</label><input id="size" type="range" min="0.5" max="8" step="0.1" value="1.5" /></div>
+    <div class="row"><label for="minOpacity" title="Hide the most transparent gaussians">Min opacity</label><input id="minOpacity" type="range" min="0" max="0.95" step="0.01" value="0.1" /></div>
+    <div class="row"><label for="maxScale" title="Hide the largest gaussians (often floaters) · 1 = keep all">Keep sizes</label><input id="maxScale" type="range" min="0.5" max="1" step="0.005" value="0.98" /></div>
+    <p class="hint" id="pointsInfo"></p>
+  </div>
+
+  <!-- Son : la jungle s'écoute ; ce qu'elle fait entendre devient de la lumière, là d'où ça vient -->
+  <div class="section" id="soundSection">
+    <h2>Sound</h2>
+    <div id="timeRow"><span id="timeLabel">0:00</span><span id="durLabel">0:00</span></div>
+    <input id="seek" type="range" min="0" max="1" step="0.001" value="0" aria-label="Position" />
+    <div id="transport">
+      <button id="playBtn" type="button" title="Play / pause · Space"><svg viewBox="0 0 10 10"><path id="playIcon" d="M2 1l7 4-7 4z"/></svg></button>
+      <button id="soundBtn" type="button" title="Any sound file · or drop it on the image">Load sound</button>
+      <input id="soundInput" type="file" accept="audio/*,.wav,.aif,.aiff,.flac,.mp3,.ogg,.m4a" hidden />
+    </div>
+    <div class="row"><label for="sens" title="Low = only the loudest calls give light · high = even faint ones">Sensitivity</label><input id="sens" type="range" min="0" max="1" step="0.01" value="0.5" /></div>
+    <div class="row"><label for="activity" title="Small sparks of light between the big calls · 0 = only the big calls">Activity</label><input id="activity" type="range" min="0" max="1" step="0.01" value="0.6" /></div>
+    <div class="row"><label for="reach" title="How far a sound lights around it, relative to the size of the scene">Reach</label><input id="reach" type="range" min="0.005" max="0.3" step="0.005" value="0.05" /></div>
+    <div class="row"><label for="distance" title="How far around you the sounds are placed, relative to the size of the scene">Distance</label><input id="distance" type="range" min="0.02" max="0.6" step="0.01" value="0.15" /></div>
+    <div class="row">
+      <label for="tint" title="Colour of the light the sounds give off · Natural keeps the colours of the file">Colour</label>
+      <select id="tint" class="asPills">
+        <option value="natural">Natural</option>
+        <option value="mist">Mist</option>
+        <option value="ice" selected>Ice</option>
+        <option value="amber">Amber</option>
+        <option value="acid">Acid</option>
+      </select>
+    </div>
+    <label class="check" title="A dot where each sound comes from (for now: in the end only the light will remain)"><input id="markers" type="checkbox" checked /><span>Sources</span></label>
+    <p class="hint" id="soundInfo"></p>
+  </div>
+
+  <!-- Déplacement : caméra libre -->
+  <div class="section">
+    <h2>Move</h2>
+    <div class="row"><label for="speed" title="Speed of the keys and of Auto, relative to the size of the scene">Speed</label><input id="speed" type="range" min="0.01" max="1" step="0.01" value="0.15" /></div>
+    <label class="check" title="The camera moves forward on its own"><input id="auto" type="checkbox" checked /><span>Auto forward</span></label>
+    <div class="btnRow">
+      <button id="homeBtn" type="button" title="Back to the origin of the file, looking forward · 0">Origin</button>
+      <button id="frameBtn" type="button" title="See the whole scene from above · F">Overview</button>
+    </div>
+    <p class="hint">Drag to look · W A S D or arrows to move · Q E down / up · Shift faster · wheel forward / back · Space play / pause</p>
+    <p class="hint" id="viewInfo"></p>
+  </div>
+
+  <footer id="panelFooter">
+    <button id="resetBtn" type="button">Reset</button>
+    <span class="keys" title="Space play · WASD move · P png · F overview · 0 origin · H hide">H hide</span>
+    <button id="privacyBtn" type="button">GDPR</button>
+  </footer>
+</aside>
+
+<dialog id="privacyDialog" aria-labelledby="privacyTitle">
+  <h2 id="privacyTitle">Privacy · GDPR</h2>
+  <h3>Data controller</h3>
+  <p>Valentin Maynadié — contact: <a href="mailto:valentinmaynadie@gmail.com">valentinmaynadie@gmail.com</a></p>
+  <h3>Files and exports</h3>
+  <p>Files are read and drawn in your browser. Images are made locally and nothing is sent to a server.</p>
+  <h3>Cookies and tracking</h3>
+  <p>This site uses no cookies, no analytics and no user accounts. Fonts are served with the page; the 3D libraries are loaded from a public CDN (jsDelivr).</p>
+  <h3>Your rights</h3>
+  <p>This site keeps no personal data. For any question about your rights (access, rectification, erasure, objection), write to the address above. You can also contact the CNIL, the French data protection authority (cnil.fr).</p>
+  <form method="dialog">
+    <button type="submit">Close</button>
+  </form>
+</dialog>
+
+<script type="module">
+// ═══════════════════════════════════════════════════════════════════
+// Gaussian splats 001 — la jungle vue par son son.
+// Le son (5.0 par défaut) est analysé comme dans Spectral travel : ce qui sort du bruit de fond devient
+// un « événement », avec sa direction (d'après les haut-parleurs), sa hauteur et sa force. Pendant
+// la lecture, chaque événement qui sonne est une lumière posée dans la forêt autour du point d'écoute
+// (l'origine du fichier), dans sa direction : la scène reste noire, sauf là où un son l'éclaire.
+// Visionneuse de splats 3DGS (.ply) :
+// 1. Le fichier est lu en entier (barre de progression), son en-tête dit l'ordre des propriétés.
+// 2. Nuage de points : notre propre lecture du PLY. Un point par gaussienne, à sa couleur de base
+//    (0,5 + 0,282 × f_dc), avec son opacité (sigmoïde) et sa taille (exp) pour trier les parasites.
+// 3. Splats : le même fichier est confié à Spark, qui dessine chaque gaussienne (forme, transparence,
+//    couleur selon l'angle de vue) et les trie de l'arrière vers l'avant.
+// 4. Repère : le fichier est en axes COLMAP (Y vers le bas, Z vers l'avant) ; « Upright » le retourne
+//    de 180° autour de X. La caméra part de l'origine du fichier (pas forcément le début de la prise de vue).
+// ═══════════════════════════════════════════════════════════════════
+import * as THREE from "three";
+import { SparkRenderer, SplatMesh, dyno } from "@sparkjsdev/spark";
+
+const $ = (id) => document.getElementById(id);
+const canvas = $("gl");
+const statusEl = $("status");
+const setStatus = (t) => { statusEl.textContent = t; statusEl.hidden = !t; };
+window.addEventListener("error", (e) => { if (!/ResizeObserver/.test(e.message)) setStatus(`Error: ${e.message}`); });
+window.addEventListener("unhandledrejection", (e) => setStatus(`Error: ${e.reason?.message || e.reason}`));
+
+// ── Rendu ──
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
+const PR = Math.min(window.devicePixelRatio || 1, 2);
+renderer.setPixelRatio(PR);
+renderer.setClearColor(0x000000, 1);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(70, 1, 0.01, 2000);
+camera.rotation.order = "YXZ";                       // lacet puis tangage : regard à la souris sans roulis
+const spark = new SparkRenderer({ renderer });
+scene.add(spark);
+// tout ce qui vient du fichier est rangé ici ; « Upright » tourne ce groupe
+const world = new THREE.Group();
+scene.add(world);
+
+function resize() {
+  renderer.setSize(window.innerWidth, window.innerHeight, false);
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener("resize", resize);
+
+// ── Lecture du PLY (format INRIA, binaire little-endian) ──
+const TYPE_SIZE = { char: 1, uchar: 1, int8: 1, uint8: 1, short: 2, ushort: 2, int16: 2, uint16: 2,
+  int: 4, uint: 4, int32: 4, uint32: 4, float: 4, float32: 4, double: 8, float64: 8 };
+function readHeader(bytes) {
+  const text = new TextDecoder().decode(bytes.subarray(0, Math.min(bytes.length, 1 << 16)));
+  const m = text.match(/end_header\r?\n/);
+  if (!m) throw new Error("not a PLY file");
+  const lines = text.slice(0, m.index).split(/\r?\n/);
+  if (!lines.some((l) => l.startsWith("format binary_little_endian"))) throw new Error("only binary little-endian PLY is read here");
+  const head = { offset: new TextEncoder().encode(text.slice(0, m.index + m[0].length)).length, count: 0, stride: 0, props: {}, comments: [] };
+  let inVertex = false, before = 0;   // octets des éléments rangés avant les sommets (rare)
+  for (const l of lines) {
+    const w = l.trim().split(/\s+/);
+    if (w[0] === "comment") head.comments.push(l.slice(8));
+    else if (w[0] === "element") { inVertex = w[1] === "vertex"; if (inVertex) head.count = parseInt(w[2]); }
+    else if (w[0] === "property" && inVertex) {
+      if (w[1] === "list") throw new Error("list properties are not supported");
+      head.props[w[2]] = { type: w[1], at: head.stride };
+      head.stride += TYPE_SIZE[w[1]];
+    } else if (w[0] === "property" && !inVertex && head.count === 0) before++;
+  }
+  if (before) throw new Error("vertex must be the first element");
+  return head;
+}
+const sigmoid = (x) => 1 / (1 + Math.exp(-x));
+// centres, couleurs de base, opacités, tailles (la plus grande des trois axes)
+function parsePoints(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const h = readHeader(bytes);
+  const need = ["x", "y", "z"];
+  for (const k of need) if (!h.props[k]) throw new Error(`missing property ${k}`);
+  const dv = new DataView(buffer, h.offset);
+  const N = Math.min(h.count, Math.floor((bytes.length - h.offset) / h.stride));
+  const pos = new Float32Array(N * 3), col = new Float32Array(N * 3), op = new Float32Array(N), sc = new Float32Array(N);
+  const P = h.props, at = (k) => (P[k] && P[k].type.startsWith("float") && TYPE_SIZE[P[k].type] === 4 ? P[k].at : -1);
+  const ax = at("x"), ay = at("y"), az = at("z");
+  const dc = [at("f_dc_0"), at("f_dc_1"), at("f_dc_2")];
+  const rgb = ["red", "green", "blue"].map((k) => P[k] ? P[k].at : -1);
+  const ao = at("opacity"), as = [at("scale_0"), at("scale_1"), at("scale_2")];
+  const SH0 = 0.28209479177387814;
+  for (let i = 0, o = 0; i < N; i++, o += h.stride) {
+    pos[i * 3] = dv.getFloat32(o + ax, true);
+    pos[i * 3 + 1] = dv.getFloat32(o + ay, true);
+    pos[i * 3 + 2] = dv.getFloat32(o + az, true);
+    for (let c = 0; c < 3; c++) {
+      let v = 0.8;
+      if (dc[c] >= 0) v = 0.5 + SH0 * dv.getFloat32(o + dc[c], true);
+      else if (rgb[c] >= 0) v = dv.getUint8(o + rgb[c]) / 255;
+      col[i * 3 + c] = Math.min(1, Math.max(0, v));
+    }
+    op[i] = ao >= 0 ? sigmoid(dv.getFloat32(o + ao, true)) : 1;
+    sc[i] = as[0] >= 0 ? Math.exp(Math.max(dv.getFloat32(o + as[0], true), dv.getFloat32(o + as[1], true), dv.getFloat32(o + as[2], true))) : 0;
+  }
+  // bornes robustes (2e – 98e centile) : les parasites lointains ne gonflent pas la scène
+  const sample = (arr, k) => { const s = []; for (let i = k; i < arr.length; i += 3 * 101) s.push(arr[i]); return s.sort((a, b) => a - b); };
+  const q = (s, p) => s[Math.min(s.length - 1, Math.floor(s.length * p))];
+  const xs = sample(pos, 0), ys = sample(pos, 1), zs = sample(pos, 2);
+  const lo = new THREE.Vector3(q(xs, 0.02), q(ys, 0.02), q(zs, 0.02));
+  const hi = new THREE.Vector3(q(xs, 0.98), q(ys, 0.98), q(zs, 0.98));
+  const scales = []; for (let i = 0; i < N; i += 97) scales.push(sc[i]); scales.sort((a, b) => a - b);
+  return { N, pos, col, op, sc, scales, lo, hi, head: h };
+}
+
+// ── Lumières : chaque son qui ressort du fond envoie une vague de lumière dans la forêt ──
+// Une vague part de la source (xyz) à un instant (T) et grandit en sphère : un point s'allume quand le front
+// le traverse, puis garde une lueur qui s'éteint. Elle baisse avec la distance (portée relative : w) ;
+// force : K. « Grain » : la lumière revient inégale, certains points restent noirs.
+// Même calcul pour le nuage de points (shader three.js) et pour les splats (modificateur GLSL de Spark).
+const LIGHTS = 32;   // vagues dessinées à la fois : les plus vives
+const LIGHT_GLSL = /* glsl */`
+// misc : ambiance, portée, grain, temps · wave : vitesse, épaisseur du front, durée de la lueur, estompe
+float soundLight(vec3 c, vec4 P[${LIGHTS}], float K[${LIGHTS}], float T[${LIGHTS}], vec4 misc, vec4 wave) {
+  float L = 0.;
+  for (int i = 0; i < ${LIGHTS}; i++) {
+    float k = K[i];
+    if (k <= 0.) continue;
+    float age = misc.w - T[i];
+    if (age < 0.) continue;
+    float d = distance(c, P[i].xyz);
+    float x = (d - age * wave.x) / (wave.y * (0.5 + 0.5 * P[i].w));
+    float front = exp(-x * x);
+    float since = age - d / wave.x;                 // temps écoulé depuis le passage du front
+    float after = since > 0. ? exp(-since / wave.z) : 0.;
+    float r = d / (misc.y * P[i].w);
+    L += k * exp(-age / wave.w) * (front * 1.8 + after * 0.6) / (1. + r * r * 3.);   // plus elle vieillit, plus elle pâlit
+  }
+  float h = fract(sin(dot(c, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+  float m = misc.z > 0. ? step(misc.z * 0.85, h) * (1. + misc.z * 1.5 * h) : 1.;
+  return L * m;
+}
+// tint : couleur d'émission (rgb) et sa part (a : 0 = couleurs du fichier, 1 = la couleur seule)
+vec3 lightColor(vec3 base, float L, float ambient, vec4 tint) {
+  float lum = dot(base, vec3(0.3, 0.59, 0.11));
+  vec3 lit = mix(base, tint.rgb * (0.3 + 1.1 * lum), tint.a);   // la forme reste, la couleur change
+  return base * ambient + lit * 1.6 * L + tint.rgb * (0.12 * L * L);   // au plus fort, la couleur pure
+}`;
+// couleurs d'émission
+const TINTS = {
+  natural: [new THREE.Color(1, 1, 0.96), 0],
+  mist:    [new THREE.Color("#c8ecff"), 0.45],   // entre Natural et Ice : les couleurs du fichier, voilées de bleu pâle
+  ice:     [new THREE.Color("#8fd8ff"), 0.85],   // bleu glacé : froid, tranche sur le vert
+  amber:   [new THREE.Color("#ffad4a"), 0.85],
+  acid:    [new THREE.Color("#e4fb02"), 0.85],   // le vert acide de l'interface
+};
+// réglages fixés
+const LIGHT = {
+  grain: 0.35,      // inégalité du retour de lumière
+  ambient: 0,       // lumière de fond, en plus de celle que donne le volume d'ensemble
+  breath: 0.06,     // le volume d'ensemble (la nappe d'insectes, la pluie) donne une très faible lueur partout
+  attack: 0.04,     // la force d'un gros son monte vite (s)…
+  release: 0.45,    // …et retombe plus lentement (s)
+};
+// les vagues : vitesse (tailles de scène par seconde), épaisseur du front (taille de scène), durée de la lueur (s)
+const WAVE = { speed: 0.22, shell: 0.006, decay: 0.18, fade: 0.7 };   // fade : la vague entière s'estompe avec le temps (s)
+const lightP = Array.from({ length: LIGHTS }, () => new THREE.Vector4(0, 0, 0, 1));
+const lightK = new Array(LIGHTS).fill(0);
+const lightT = new Array(LIGHTS).fill(0);                    // instant de départ de chaque vague
+const lightMisc = new THREE.Vector4(0, 1, LIGHT.grain, 0);   // ambiance, portée, grain, temps
+const lightWave = new THREE.Vector4(1, 0.1, WAVE.decay, WAVE.fade);  // vitesse, front, lueur, estompe (en unités de la scène)
+const lightTint = new THREE.Vector4(1, 1, 1, 0);           // couleur d'émission, et sa part
+
+// ── Nuage de points ──
+const pointsMaterial = new THREE.ShaderMaterial({
+  uniforms: {
+    uSize: { value: 1.5 }, uMinOpacity: { value: 0.1 }, uMaxScale: { value: 1e9 },
+    uP: { value: lightP }, uK: { value: lightK }, uT: { value: lightT }, uMisc: { value: lightMisc }, uWave: { value: lightWave }, uTint: { value: lightTint },
+  },
+  vertexShader: /* glsl */`
+    attribute vec3 color;
+    attribute float aOpacity, aScale;
+    uniform float uSize, uMinOpacity, uMaxScale;
+    uniform vec4 uP[${LIGHTS}];
+    uniform float uK[${LIGHTS}], uT[${LIGHTS}];
+    uniform vec4 uMisc, uWave, uTint;
+    varying vec3 vCol;
+    ${LIGHT_GLSL}
+    void main(){
+      if (aOpacity < uMinOpacity || aScale > uMaxScale) { gl_Position = vec4(2., 2., 2., 1.); gl_PointSize = 0.; return; }
+      vec3 w = (modelMatrix * vec4(position, 1.)).xyz;
+      float L = soundLight(w, uP, uK, uT, uMisc, uWave);
+      vCol = lightColor(color, L, uMisc.x, uTint);
+      if (dot(vCol, vCol) < 1e-5) { gl_Position = vec4(2., 2., 2., 1.); gl_PointSize = 0.; return; }   // noir : rien à dessiner
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+      gl_PointSize = uSize;
+    }`,
+  fragmentShader: /* glsl */`
+    varying vec3 vCol;
+    void main(){
+      if (length(gl_PointCoord - 0.5) > 0.5) discard;
+      gl_FragColor = vec4(vCol, 1.);   // couleur du fichier déjà en sRGB : sortie telle quelle
+    }`,
+});
+let cloud = null, points = null, splats = null;
+
+// ── Splats : les mêmes lumières, en modificateur GLSL de Spark, appliqué dans le repère de la scène ──
+const dP = lightP.map((v) => new dyno.DynoVec4({ value: v }));
+const dK = Array.from({ length: LIGHTS / 4 }, () => new dyno.DynoVec4({ value: new THREE.Vector4() }));
+const dT = Array.from({ length: LIGHTS / 4 }, () => new dyno.DynoVec4({ value: new THREE.Vector4() }));
+const dMisc = new dyno.DynoVec4({ value: lightMisc }), dTint = new dyno.DynoVec4({ value: lightTint });
+const dWave = new dyno.DynoVec4({ value: lightWave });
+const lightModifier = dyno.dynoBlock({ gsplat: dyno.Gsplat }, { gsplat: dyno.Gsplat }, ({ gsplat }) => {
+  const inTypes = { gsplat: dyno.Gsplat, misc: "vec4", tint: "vec4", wave: "vec4" };
+  for (let i = 0; i < LIGHTS; i++) inTypes[`p${i}`] = "vec4";
+  for (let j = 0; j < LIGHTS / 4; j++) { inTypes[`k${j}`] = "vec4"; inTypes[`t${j}`] = "vec4"; }
+  const glow = new dyno.Dyno({
+    inTypes,
+    outTypes: { gsplat: dyno.Gsplat },
+    globals: () => [LIGHT_GLSL],
+    statements: ({ inputs: n, outputs: o }) => {
+      const P = Array.from({ length: LIGHTS }, (_, i) => n[`p${i}`]).join(", ");
+      const unpack = (key) => Array.from({ length: LIGHTS / 4 }, (_, j) => ["x", "y", "z", "w"].map((c) => `${n[`${key}${j}`]}.${c}`)).flat().join(", ");
+      const K = unpack("k"), T = unpack("t");
+      return [
+        `${o.gsplat} = ${n.gsplat};`,
+        `vec4 lightP[${LIGHTS}] = vec4[${LIGHTS}](${P});`,
+        `float lightK[${LIGHTS}] = float[${LIGHTS}](${K});`,
+        `float lightT[${LIGHTS}] = float[${LIGHTS}](${T});`,
+        `float lightL = soundLight(${n.gsplat}.center, lightP, lightK, lightT, ${n.misc}, ${n.wave});`,
+        `${o.gsplat}.rgba.rgb = lightColor(${n.gsplat}.rgba.rgb, lightL, ${n.misc}.x, ${n.tint});`,
+      ];
+    },
+  });
+  const ins = { gsplat, misc: dMisc, tint: dTint, wave: dWave };
+  dP.forEach((d, i) => { ins[`p${i}`] = d; });
+  dK.forEach((d, j) => { ins[`k${j}`] = d; });
+  dT.forEach((d, j) => { ins[`t${j}`] = d; });
+  return { gsplat: glow.apply(ins).gsplat };
+});
+
+// ── Sources : un point lumineux là d'où vient chaque son (pour l'instant ; à terme, seule la lumière restera) ──
+const markerGeo = new THREE.BufferGeometry();
+markerGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(LIGHTS * 3), 3));
+markerGeo.setAttribute("aK", new THREE.BufferAttribute(new Float32Array(LIGHTS), 1));
+const markerMaterial = new THREE.ShaderMaterial({
+  uniforms: { uColor: { value: new THREE.Color(1, 1, 1) }, uPR: { value: PR } },
+  vertexShader: /* glsl */`
+    attribute float aK;
+    uniform float uPR;
+    varying float vK;
+    void main(){
+      vK = aK;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+      gl_PointSize = aK > 0.001 ? (4. + 16. * min(aK, 1.5)) * uPR : 0.;
+    }`,
+  fragmentShader: /* glsl */`
+    uniform vec3 uColor;
+    varying float vK;
+    void main(){
+      float d = length(gl_PointCoord - 0.5) * 2.;
+      if (d > 1.) discard;
+      float core = smoothstep(0.35, 0., d), halo = pow(1. - d, 2.) * 0.5;
+      gl_FragColor = vec4(mix(uColor, vec3(1.), core) * (core + halo) * min(1., 0.4 + vK), 1.);
+    }`,
+  transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
+});
+const markers = new THREE.Points(markerGeo, markerMaterial);
+markers.frustumCulled = false;
+markers.renderOrder = 10;
+scene.add(markers);
+
+// le point d'écoute : là où est la caméra ; chaque son est placé autour d'elle à sa naissance, puis sa vague
+// reste là où elle est née (en travelling, on la dépasse)
+const listenerWorld = () => camera.position.clone();
+
+// ── Sol : une carte de hauteur grossière (64 × 64), le bas de chaque case ──
+// sert à poser la source et les salves au sol, dans le repère affiché
+let ground = null;
+function buildGround() {
+  if (!cloud) { ground = null; return; }
+  const G = 64, box = sceneBox(), sgn = S.flip ? -1 : 1;
+  const cells = Array.from({ length: G * G }, () => []);
+  const step = Math.max(1, Math.floor(cloud.N / 300000));
+  const sx = (box.max.x - box.min.x) || 1, sz = (box.max.z - box.min.z) || 1;
+  for (let i = 0; i < cloud.N; i += step) {
+    const x = cloud.pos[i * 3], y = cloud.pos[i * 3 + 1] * sgn, z = cloud.pos[i * 3 + 2] * sgn;
+    const gx = Math.floor((x - box.min.x) / sx * G), gz = Math.floor((z - box.min.z) / sz * G);
+    if (gx < 0 || gx >= G || gz < 0 || gz >= G) continue;
+    const c = cells[gz * G + gx];
+    if (c.length < 200) c.push(y);
+  }
+  const fallback = box.min.y;
+  const h = cells.map((c) => {
+    if (c.length < 5) return NaN;
+    c.sort((a, b) => a - b);
+    return c[Math.floor(c.length * 0.1)];          // 10e centile : le sol, pas les parasites dessous
+  });
+  ground = { G, box, h, fallback };
+}
+function groundAt(x, z) {
+  if (!ground) return 0;
+  const { G, box, h, fallback } = ground;
+  const gx = Math.floor((x - box.min.x) / ((box.max.x - box.min.x) || 1) * G);
+  const gz = Math.floor((z - box.min.z) / ((box.max.z - box.min.z) || 1) * G);
+  // case vide : la plus proche qui ait un sol
+  for (let r = 0; r < 6; r++) for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) {
+    const ix = gx + dx, iz = gz + dz;
+    if (ix < 0 || ix >= G || iz < 0 || iz >= G) continue;
+    if (!isNaN(h[iz * G + ix])) return h[iz * G + ix];
+  }
+  return fallback;
+}
+// ── Son : lecture, analyse (reprise de Spectral travel), événements ──
+// ── Analyse du son ──
+const BANDS = 256, FMIN = 30, FMAX = 18000;
+const bandHz = (f01) => FMIN * Math.pow(FMAX / FMIN, f01);
+let spec = null;          // { tex, frames, fps, K, duration, mono, events, peaks }
+let audioBuffer = null;   // le son décodé, gardé pour relancer l'analyse
+let soundName = "";
+
+// FFT radix 2 en place
+function makeFFT(n) {
+  const rev = new Uint32Array(n);
+  const bits = Math.log2(n);
+  for (let i = 0; i < n; i++) { let r = 0; for (let b = 0; b < bits; b++) r |= ((i >> b) & 1) << (bits - 1 - b); rev[i] = r; }
+  const cos = new Float32Array(n / 2), sin = new Float32Array(n / 2);
+  for (let i = 0; i < n / 2; i++) { cos[i] = Math.cos(-2 * Math.PI * i / n); sin[i] = Math.sin(-2 * Math.PI * i / n); }
+  return (re, im) => {
+    for (let i = 0; i < n; i++) { const j = rev[i]; if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+    for (let len = 2; len <= n; len <<= 1) {
+      const half = len >> 1, step = n / len;
+      for (let i = 0; i < n; i += len) {
+        for (let k = 0; k < half; k++) {
+          const a = i + k, b = a + half, wr = cos[k * step], wi = sin[k * step];
+          const tr = re[b] * wr - im[b] * wi, ti = re[b] * wi + im[b] * wr;
+          re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti;
+        }
+      }
+    }
+  };
+}
+
+// Dispositions connues, selon le nombre de canaux du fichier : nom et direction (azimut en degrés,
+// 0 = devant, négatif = à gauche ; null = caisson de graves, sans direction)
+const LAYOUTS = {
+  1: { name: "mono", ch: [["C", 0]] },
+  2: { name: "stereo", ch: [["L", -30], ["R", 30]] },
+  4: { name: "quad", ch: [["L", -45], ["R", 45], ["Ls", -135], ["Rs", 135]] },
+  5: { name: "5.0", ch: [["L", -30], ["R", 30], ["C", 0], ["Ls", -110], ["Rs", 110]] },
+  6: { name: "5.1", ch: [["L", -30], ["R", 30], ["C", 0], ["LFE", null], ["Ls", -110], ["Rs", 110]] },
+};
+function layoutFor(count) {
+  if (LAYOUTS[count]) return LAYOUTS[count];
+  // autre nombre : canaux répartis régulièrement en cercle
+  return { name: `${count} ch`, ch: Array.from({ length: count }, (_, i) => [`${i + 1}`, Math.round(-180 + 360 * (i + 0.5) / count)]) };
+}
+
+async function analyse(buffer, N) {
+  const sr = buffer.sampleRate, hop = N / 2;
+  const C = buffer.numberOfChannels, layout = layoutFor(C);
+  const chans = Array.from({ length: C }, (_, c) => buffer.getChannelData(c));
+  const frames = Math.max(1, Math.floor((chans[0].length - N) / hop) + 1);
+  const fft = makeFFT(N);
+  const win = new Float32Array(N);
+  for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (N - 1));
+  // bandes logarithmiques : bornes en indices de FFT
+  const lo = new Float32Array(BANDS), hi = new Float32Array(BANDS);
+  for (let b = 0; b < BANDS; b++) {
+    lo[b] = FMIN * Math.pow(FMAX / FMIN, b / BANDS) / sr * N;
+    hi[b] = FMIN * Math.pow(FMAX / FMIN, (b + 1) / BANDS) / sr * N;
+  }
+  // chaque canal est analysé ; la 3D garde un côté gauche et un côté droit : chaque canal y verse
+  // sa puissance selon sa direction (à gauche → gauche, devant → moitié-moitié, à droite → droite)
+  const wL = layout.ch.map(([, az]) => az === null ? 0 : az < -5 ? 1 : az > 5 ? 0 : 0.5);
+  const wR = layout.ch.map(([, az]) => az === null ? 0 : az > 5 ? 1 : az < -5 ? 0 : 0.5);
+  const n = frames * BANDS;
+  const powL = new Float32Array(n), powR = new Float32Array(n);
+  const chDb = Array.from({ length: C }, () => new Uint8Array(n));   // dB de chaque canal, au demi-dB, de −120 à +7
+  const re = new Float32Array(N), im = new Float32Array(N), mag = new Float32Array(N / 2 + 1);
+  const norm = 2 / N * 2; // Hann ≈ ½ d'amplitude
+  let t0 = performance.now();
+  for (let f = 0; f < frames; f++) {
+    for (let c = 0; c < C; c++) {
+      const x = chans[c], off = f * hop;
+      for (let i = 0; i < N; i++) { re[i] = (x[off + i] || 0) * win[i]; im[i] = 0; }
+      fft(re, im);
+      for (let k = 0; k <= N / 2; k++) mag[k] = Math.hypot(re[k], im[k]) * norm;
+      for (let b = 0; b < BANDS; b++) {
+        let m;
+        if (hi[b] - lo[b] < 1) {                 // bande plus fine qu'un bin : interpolation
+          const p = (lo[b] + hi[b]) / 2, k = Math.floor(p), t = p - k;
+          m = mag[k] * (1 - t) + mag[Math.min(k + 1, N / 2)] * t;
+        } else {                                  // sinon le maximum des bins de la bande
+          m = 0;
+          for (let k = Math.floor(lo[b]); k <= Math.min(N / 2, Math.ceil(hi[b])); k++) if (mag[k] > m) m = mag[k];
+        }
+        const i = f * BANDS + b, pw = m * m;
+        powL[i] += pw * wL[c]; powR[i] += pw * wR[c];
+        chDb[c][i] = Math.min(255, Math.max(0, (10 * Math.log10(pw + 1e-18) + 120) * 2));
+      }
+    }
+    if (performance.now() - t0 > 30) {           // on rend la main au navigateur
+      setStatus(`Analysing the sound (${layout.name})… ${Math.round(f / frames * 100)} %`);
+      await new Promise((r) => setTimeout(r));
+      t0 = performance.now();
+    }
+  }
+  const db = [new Float32Array(n), new Float32Array(n)];
+  for (let i = 0; i < n; i++) { db[0][i] = 10 * Math.log10(powL[i] + 1e-18); db[1][i] = 10 * Math.log10(powR[i] + 1e-18); }
+  // niveau de référence : le haut du spectre (99,5e centile), puis 72 dB de dynamique
+  const sample = [];
+  for (let i = 0; i < db[0].length; i += 97) sample.push(db[0][i], db[1][i]);
+  sample.sort((a, b) => a - b);
+  const top = sample[Math.floor(sample.length * 0.995)], range = 72, bottom = top - range;
+
+  // niveaux 0…1 : gauche, droite, moyenne
+  const vL = new Float32Array(n), vR = new Float32Array(n), vM = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    vL[i] = Math.min(1, Math.max(0, (db[0][i] - bottom) / range));
+    vR[i] = Math.min(1, Math.max(0, (db[1][i] - bottom) / range));
+    vM[i] = (vL[i] + vR[i]) / 2;
+  }
+
+  // ── Événements : ce qui sort du bruit de fond ──
+  // Pour chaque bande, on mesure son niveau habituel (moyenne glissante sur ~3 s) et son agitation
+  // habituelle (écart moyen à ce niveau). La nappe continue (chœur d'insectes, pluie) a un niveau haut
+  // mais stable ; le vent dans les graves est agité. Un cri d'animal sort nettement des deux :
+  // saillance = niveau − habituel − 2 × agitation. Aller et retour dans le temps : rien ne traîne.
+  setStatus("Separating events from the background…");
+  await new Promise((r) => setTimeout(r));
+  const fps = sr / hop;
+  const k = 1 / (fps * 3);
+  const smooth2 = (src, out) => {                    // lissage exponentiel aller + retour, par bande
+    const tmp = new Float32Array(frames);
+    for (let b = 0; b < BANDS; b++) {
+      let g = src[b];
+      for (let f = 0; f < frames; f++) { g += (src[f * BANDS + b] - g) * k; tmp[f] = g; }
+      g = src[(frames - 1) * BANDS + b];
+      for (let f = frames - 1; f >= 0; f--) { g += (src[f * BANDS + b] - g) * k; out[f * BANDS + b] = (g + tmp[f]) / 2; }
+    }
+  };
+  const mean = new Float32Array(n), dev = new Float32Array(n), absd = new Float32Array(n);
+  smooth2(vM, mean);
+  for (let i = 0; i < n; i++) absd[i] = Math.abs(vM[i] - mean[i]);
+  smooth2(absd, dev);
+  // ~22 dB au-dessus du seuil = saillance pleine
+  const salRaw = new Float32Array(n);
+  for (let i = 0; i < n; i++) salRaw[i] = Math.min(1, Math.max(0, (vM[i] - mean[i] - 2 * dev[i] - 0.02) / 0.3));
+  // léger flou 3 × 3 (temps × fréquence) : les cris restent nets, le moucheté du bruit s'efface
+  const sal = new Float32Array(n);
+  for (let f = 0; f < frames; f++) for (let b = 0; b < BANDS; b++) {
+    let s = 0, w = 0;
+    for (let df = -1; df <= 1; df++) for (let dbd = -1; dbd <= 1; dbd++) {
+      const ff = f + df, bb = b + dbd;
+      if (ff < 0 || ff >= frames || bb < 0 || bb >= BANDS) continue;
+      const kk = (df === 0 ? 2 : 1) * (dbd === 0 ? 2 : 1);
+      s += salRaw[ff * BANDS + bb] * kk; w += kk;
+    }
+    sal[f * BANDS + b] = s / w;
+  }
+
+  // ── Pics d'événements, pour le calque de données ──
+  // candidats : maxima locaux nets ; puis on garde les plus forts, espacés (≥ 0,3 s ou ≥ 14 bandes)
+  const cand = [];
+  for (let f = 1; f < frames - 1; f++) for (let b = 1; b < BANDS - 1; b++) {
+    const i = f * BANDS + b, v = sal[i];
+    if (v < 0.3) continue;
+    if (v < sal[i - 1] || v < sal[i + 1] || v < sal[i - BANDS] || v < sal[i + BANDS]) continue;
+    cand.push(i);
+  }
+  cand.sort((a, b) => sal[b] - sal[a]);
+  const tf = Math.round(fps * 0.3), tb = 14, bucket = new Map(), peaks = [];
+  for (const i of cand) {
+    const f = Math.floor(i / BANDS), b = i % BANDS, key = Math.floor(f / tf);
+    let clash = false;
+    for (let kb = key - 1; kb <= key + 1 && !clash; kb++) {
+      for (const p of bucket.get(kb) || []) if (Math.abs(p.f - f) < tf && Math.abs(p.b - b) < tb) { clash = true; break; }
+    }
+    if (clash) continue;
+    const p = { f, b, t: f / fps, f01: b / (BANDS - 1), v: sal[i], side: vR[i] >= vL[i] ? 1 : -1,
+      hz: bandHz((b + 0.5) / BANDS), dB: (vM[i] - mean[i]) * range };
+    peaks.push(p);
+    if (!bucket.has(key)) bucket.set(key, []);
+    bucket.get(key).push(p);
+    if (peaks.length >= 6000) break;
+  }
+  // étendue de chaque événement : la zone d'un seul tenant autour du pic, tant que la saillance
+  // reste au-dessus de 40 % du pic (bornée à ±2 s et ±60 bandes) → début, fin, fréquences basse et haute
+  const maxDf = Math.round(fps * 2), maxDb = 60;
+  for (const p of peaks) {
+    const thr = Math.max(0.1, p.v * 0.4);
+    let f0 = p.f, f1 = p.f, b0 = p.b, b1 = p.b, count = 0;
+    const start = p.f * BANDS + p.b, stack = [start], seen = new Set([start]);
+    while (stack.length && count < 6000) {
+      const i = stack.pop(); count++;
+      const f = (i / BANDS) | 0, b = i % BANDS;
+      if (f < f0) f0 = f; if (f > f1) f1 = f; if (b < b0) b0 = b; if (b > b1) b1 = b;
+      for (const [df, dbd] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const ff = f + df, bb = b + dbd;
+        if (ff < 0 || ff >= frames || bb < 0 || bb >= BANDS) continue;
+        if (Math.abs(ff - p.f) > maxDf || Math.abs(bb - p.b) > maxDb) continue;
+        const j = ff * BANDS + bb;
+        if (seen.has(j) || sal[j] < thr) continue;
+        seen.add(j); stack.push(j);
+      }
+    }
+    p.t0 = f0 / fps; p.t1 = (f1 + 1) / fps;
+    p.lo = b0 / (BANDS - 1); p.hi = b1 / (BANDS - 1);
+  }
+  // direction de chaque événement : la puissance de chaque canal autour du pic (3 × 3), chaque canal
+  // tirant vers sa direction ; la somme des vecteurs donne l'azimut d'où vient le son
+  const chPow = (c, i) => Math.pow(10, (chDb[c][i] / 2 - 120) / 10);
+  for (const p of peaks) {
+    let vx = 0, vy = 0;
+    layout.ch.forEach(([, az], c) => {
+      if (az === null) return;
+      let w = 0;
+      for (let df = -1; df <= 1; df++) for (let dbd = -1; dbd <= 1; dbd++) {
+        const ff = p.f + df, bb = p.b + dbd;
+        if (ff >= 0 && ff < frames && bb >= 0 && bb < BANDS) w += chPow(c, ff * BANDS + bb);
+      }
+      vx += w * Math.sin(az * Math.PI / 180); vy += w * Math.cos(az * Math.PI / 180);
+    });
+    p.az = Math.round(Math.atan2(vx, vy) * 180 / Math.PI);
+  }
+  // ── Regroupement : plutôt que beaucoup de petites anomalies, quelques grosses ──
+  // Les pics dont les zones se touchent ou sont proches (≤ 0,6 s et ≤ 30 bandes d'écart) forment une seule
+  // anomalie : sa zone est l'union des leurs (bornée à 5 s), ses valeurs sont celles du pic le plus fort.
+  // Un pic isolé et faible est écarté.
+  const gapT = 0.6, gapB = 30 / (BANDS - 1), maxSpan = 5;
+  const groups = [];
+  for (const p of [...peaks].sort((a, b) => b.v - a.v)) {
+    const g = groups.find((q) =>
+      p.t0 < q.t1 + gapT && p.t1 > q.t0 - gapT && p.lo < q.hi + gapB && p.hi > q.lo - gapB &&
+      Math.max(q.t1, p.t1) - Math.min(q.t0, p.t0) <= maxSpan);
+    if (g) {
+      g.t0 = Math.min(g.t0, p.t0); g.t1 = Math.max(g.t1, p.t1);
+      g.lo = Math.min(g.lo, p.lo); g.hi = Math.max(g.hi, p.hi);
+      g.n++;
+    } else groups.push({ ...p, n: 1 });
+  }
+  peaks.length = 0;
+  for (const g of groups) if (g.n >= 2 || g.v >= 0.5) peaks.push(g);
+  // énergie de chaque canal, image par image (pour le radar de l'onglet Channels)
+  const energy = new Float32Array(frames * C);
+  for (let c = 0; c < C; c++) for (let f = 0; f < frames; f++) {
+    let s = 0;
+    for (let b = 0; b < BANDS; b++) s += Math.min(1, Math.max(0, (chDb[c][f * BANDS + b] / 2 - 120 - bottom) / range));
+    energy[f * C + c] = s / BANDS;
+  }
+  peaks.sort((a, b) => a.t - b.t);
+  peaks.forEach((p, j) => { p.id = j + 1; });
+
+  // volume d'ensemble, image par image (la très faible lueur de fond) ; saillance en octets
+  const loud = new Float32Array(frames);
+  for (let f = 0; f < frames; f++) { let sum = 0; for (let b = 0; b < BANDS; b++) sum += vM[f * BANDS + b]; loud[f] = sum / BANDS; }
+  const salU8 = new Uint8Array(n);
+  for (let i = 0; i < n; i++) salU8[i] = sal[i] * 255;
+  return { frames, fps, duration: buffer.duration, sal: salU8, loud, peaks, layout, chDb };
+}
+
+const hash = (x) => { const v = Math.sin(x * 12.9898 + 4.1) * 43758.5453; return v - Math.floor(v); };
+const fmt = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+const firstAfter = (arr, t) => { let lo = 0, hi = arr.length; while (lo < hi) { const m = (lo + hi) >> 1; if (arr[m].t < t) lo = m + 1; else hi = m; } return lo; };
+
+const audio = new Audio();
+audio.preload = "auto";
+audio.addEventListener("play", () => $("playIcon").setAttribute("d", "M2 1h2.2v8H2zM5.8 1H8v8H5.8z"));
+audio.addEventListener("pause", () => $("playIcon").setAttribute("d", "M2 1l7 4-7 4z"));
+async function togglePlay() {
+  if (!audio.src) return;
+  if (audio.paused) { if (audio.ended) audio.currentTime = 0; await audio.play(); }
+  else audio.pause();
+}
+let soundUrl = null;
+async function loadSound(arrayBuffer, name, url) {
+  soundName = name;
+  if (soundUrl) URL.revokeObjectURL(soundUrl);
+  soundUrl = url ? null : URL.createObjectURL(new Blob([arrayBuffer]));
+  audio.src = url || soundUrl;
+  const ctx = new OfflineAudioContext(2, 1, 44100);
+  audioBuffer = await ctx.decodeAudioData(arrayBuffer.slice(0));
+  spec = await analyse(audioBuffer, 2048);
+  $("durLabel").textContent = fmt(spec.duration);
+  $("soundInfo").textContent = `${name} · ${spec.layout.name} · ${spec.peaks.length.toLocaleString("en")} sounds located`;
+  setStatus(cloud ? "" : "Loading the forest…");
+}
+async function loadSoundFile(file) {
+  if (!file) return;
+  audio.pause();
+  try { await loadSound(await file.arrayBuffer(), file.name); }
+  catch (err) { setStatus(`Could not read this sound: ${err.message}`); }
+}
+// son de départ, rangé avec l'outil ; en local (file://) le navigateur refuse : on dépose le fichier
+async function loadDefaultSound() {
+  const url = "audio/FILE8654_5.0.flac";   // 5.0 : L R C Ls Rs
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(res.status);
+    await loadSound(await res.arrayBuffer(), "FILE8654_5.0.flac", url);
+  } catch {
+    $("soundInfo").textContent = "Drop a sound file on the image, or use Load sound.";
+  }
+}
+
+// place d'un son dans la forêt, autour du point d'écoute (0° = devant, la caméra au départ) :
+// sa direction (avec un écart), une distance au hasard (de tout près à loin), une hauteur qui suit la fréquence
+// (graves au sol, aigus dans les cimes), elle aussi un peu au hasard
+function placeAt(azDeg, f01, u1, u2, u3, out) {
+  const L = listenerWorld(), size = sceneSize();
+  const az = (azDeg + (u1 - 0.5) * 40) * Math.PI / 180;
+  const r = S.distance * size * (0.12 + 1.9 * Math.pow(u2, 1.4));   // la plupart assez près, certains loin
+  const x = L.x + Math.sin(az) * r, z = L.z - Math.cos(az) * r;
+  return out.set(x, groundAt(x, z) + size * (0.003 + 0.07 * f01 * (0.4 + 0.9 * u3)), z);
+}
+// gros son (événement de l'analyse) : sa place est tirée une fois, d'après son numéro
+const soundPos = (p, out) => placeAt(p.az, p.f01, hash(p.id), hash(p.id + 0.37), hash(p.id + 0.71), out);
+// direction d'une bande à un instant, d'après les haut-parleurs (comme pour les événements)
+function azAt(fr, b) {
+  const i = fr * BANDS + b;
+  let vx = 0, vy = 0;
+  spec.layout.ch.forEach(([, az], c) => {
+    if (az === null) return;
+    const w = Math.pow(10, (spec.chDb[c][i] / 2 - 120) / 10);
+    vx += w * Math.sin(az * Math.PI / 180); vy += w * Math.cos(az * Math.PI / 180);
+  });
+  return Math.atan2(vx, vy) * 180 / Math.PI;
+}
+
+// ── Vagues : chaque émission est une vague (position, départ, force, portée relative) ──
+let waves = [];
+const MAX_WAVES = 96;
+// durée utile d'une vague : le temps que son front sorte de sa portée, plus sa lueur
+const waveLife = (w) => Math.min((2.5 * S.reach * w.reach) / WAVE.speed + WAVE.decay * 3, WAVE.fade * 4);
+function emit(pos, born, k, reach) {
+  waves.push({ pos, born, k, reach });
+  if (waves.length > MAX_WAVES) {                    // trop de vagues : les plus faibles partent
+    waves.sort((a, b) => b.k - a.k);
+    waves.length = MAX_WAVES;
+  }
+}
+// ── Étincelles : à chaque image, quelques bandes tirées au hasard ; là où le son ressort du fond,
+// une petite vague part, dans la direction d'où vient cette bande. Parfois une plus grosse, en deux coups. ──
+function spawnSparks(t, fr, dt) {
+  if (S.activity <= 0 || audio.paused) return;
+  const thr = 0.5 - 0.4 * S.sens;
+  const tries = Math.round(8 + 40 * S.activity);
+  for (let n = 0; n < tries; n++) {
+    const b = Math.floor(Math.random() * BANDS);
+    const sal = spec.sal[fr * BANDS + b] / 255;
+    if (sal < thr) continue;
+    if (Math.random() > S.activity * sal * dt * 40) continue;   // environ 30 à 40 étincelles par seconde quand ça s'agite
+    const big = Math.random() < 0.07;
+    const f01 = b / (BANDS - 1);
+    const pos = placeAt(azAt(fr, b), f01, Math.random(), Math.random(), Math.random(), new THREE.Vector3());
+    const k = sal * (0.5 + 0.7 * Math.random()) * (big ? 1.3 : 0.8);
+    const reach = (big ? 1.2 + 1.5 * Math.random() : 0.15 + 0.45 * Math.random()) * (0.7 + 0.6 * (1 - f01));
+    emit(pos, t, k, reach);
+    if (big) emit(pos, t + 0.12 + Math.random() * 0.15, k * 0.7, reach);
+  }
+}
+
+function buildPoints(c) {
+  if (points) { world.remove(points); points.geometry.dispose(); }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(c.pos, 3));
+  g.setAttribute("color", new THREE.BufferAttribute(c.col, 3));
+  g.setAttribute("aOpacity", new THREE.BufferAttribute(c.op, 1));
+  g.setAttribute("aScale", new THREE.BufferAttribute(c.sc, 1));
+  points = new THREE.Points(g, pointsMaterial);
+  points.frustumCulled = false;
+  world.add(points);
+}
+
+// ── Chargement ──
+// lecture en flux pour la barre de progression (le fichier fait souvent plusieurs centaines de Mo)
+async function fetchWithProgress(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${res.status}`);
+  const total = parseInt(res.headers.get("content-length")) || 0;
+  if (!total || !res.body) return res.arrayBuffer();
+  const out = new Uint8Array(total), reader = res.body.getReader();
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    out.set(value, got); got += value.length;
+    setProgress(got / total, `Reading ${fmtMB(got)} / ${fmtMB(total)}`);
+  }
+  return out.buffer;
+}
+const fmtMB = (b) => `${Math.round(b / 1048576)} MB`;
+function setProgress(p, text) {
+  $("progress").firstElementChild.style.width = `${Math.round(p * 100)}%`;
+  if (text) setStatus(text);
+}
+let fileName = "";
+async function loadBuffer(buffer, name) {
+  fileName = name;
+  const t0 = performance.now(), bytes = buffer.byteLength;
+  setStatus("Reading the gaussians…");
+  await new Promise((r) => setTimeout(r, 30));
+  const c = parsePoints(buffer);
+  cloud = c;
+  buildPoints(c);
+  // les splats : Spark lit le même fichier (il peut s'en approprier la mémoire, d'où l'ordre : points d'abord)
+  if (splats) { world.remove(splats); splats.dispose?.(); splats = null; }
+  setStatus("Preparing the splats…");
+  const mesh = new SplatMesh({ fileBytes: new Uint8Array(buffer), fileName: name });
+  await mesh.initialized;
+  splats = mesh;
+  splats.worldModifier = lightModifier;          // les splats aussi ne se voient que dans la lumière des sons
+  splats.updateGenerator();
+  world.add(splats);
+  const shN = c.head.props.f_rest_44 ? 3 : c.head.props.f_rest_23 ? 2 : c.head.props.f_rest_8 ? 1 : 0;
+  $("fileInfo").textContent = `${name} · ${c.N.toLocaleString("en")} gaussians · SH ${shN} · ${fmtMB(bytes)} · ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+  setProgress(1);
+  setStatus(spec || !audio.src ? "" : "Analysing the sound…");
+  groundFlip = null;                             // nouveau fichier : la carte du sol est à refaire
+  readState();
+  goHome();
+}
+async function loadDefault() {
+  const url = "data/export.ply";
+  try {
+    const buf = await fetchWithProgress(url);
+    await loadBuffer(buf, "export.ply");
+  } catch (err) {
+    setStatus(/^\d+$/.test(err.message) || err instanceof TypeError
+      ? "Drop a .ply file on the image, or use Load .ply."
+      : `Could not read this file: ${err.message}`);
+  }
+}
+async function loadFile(file) {
+  if (!file) return;
+  try {
+    setProgress(0, `Reading ${file.name}…`);
+    await loadBuffer(await file.arrayBuffer(), file.name);
+  } catch (err) { setStatus(`Could not read this file: ${err.message}`); }
+}
+
+// ── Réglages ──
+const S = {};
+let groundFlip = null;   // « Upright » pour lequel la carte du sol a été faite
+function readState() {
+  S.mode = $("mode").value;
+  S.sh = parseInt($("sh").value);
+  S.fov = parseFloat($("fov").value);
+  S.flip = $("flip").checked;
+  S.size = parseFloat($("size").value);
+  S.minOpacity = parseFloat($("minOpacity").value);
+  S.maxScale = parseFloat($("maxScale").value);
+  S.speed = parseFloat($("speed").value);
+  S.auto = $("auto").checked;
+  for (const id of ["sens", "activity", "reach", "distance"]) S[id] = parseFloat($(id).value);
+  S.markers = $("markers").checked;
+  S.tint = $("tint").value;
+  const [tc, ta] = TINTS[S.tint];
+  lightTint.set(tc.r, tc.g, tc.b, ta);
+  markerMaterial.uniforms.uColor.value.copy(tc);
+  camera.fov = S.fov; camera.updateProjectionMatrix();
+  world.rotation.set(S.flip ? Math.PI : 0, 0, 0);
+  world.updateMatrixWorld();
+  if (cloud && groundFlip !== S.flip) { buildGround(); groundFlip = S.flip; }
+  markers.visible = S.markers;
+  pointsMaterial.uniforms.uSize.value = S.size * PR;
+  pointsMaterial.uniforms.uMinOpacity.value = S.minOpacity;
+  if (cloud) {
+    const s = cloud.scales;
+    pointsMaterial.uniforms.uMaxScale.value = S.maxScale >= 1 ? 1e9 : s[Math.min(s.length - 1, Math.floor(s.length * S.maxScale))];
+    // part des gaussiennes gardées (estimée sur un échantillon)
+    let kept = 0, n = 0;
+    const thr = pointsMaterial.uniforms.uMaxScale.value;
+    for (let i = 0; i < cloud.N; i += 211) { n++; if (cloud.op[i] >= S.minOpacity && cloud.sc[i] <= thr) kept++; }
+    $("pointsInfo").textContent = `${Math.round(kept / n * 100)} % of the gaussians shown`;
+  }
+  if (points) points.visible = S.mode === "points";
+  if (splats) { splats.visible = S.mode === "splats"; splats.maxSh = S.sh; }
+}
+$("panel").addEventListener("input", readState);
+$("panel").addEventListener("change", readState);
+
+// taille de la scène, dans le repère affiché (après « Upright »)
+function sceneBox() {
+  if (!cloud) return new THREE.Box3(new THREE.Vector3(-1, -1, -1), new THREE.Vector3(1, 1, 1));
+  const b = new THREE.Box3(cloud.lo.clone(), cloud.hi.clone());
+  return b.applyMatrix4(new THREE.Matrix4().makeRotationX(S.flip ? Math.PI : 0));
+}
+const sceneSize = () => sceneBox().getSize(new THREE.Vector3()).length();
+
+// ── Caméra libre : glisser pour regarder, clavier pour avancer ──
+let yaw = 0, pitch = 0, drag = null;
+function goHome() {
+  camera.position.set(0, 0, 0); yaw = 0; pitch = 0;
+}
+function goOverview() {
+  const b = sceneBox(), c = b.getCenter(new THREE.Vector3()), s = b.getSize(new THREE.Vector3());
+  camera.position.set(c.x, c.y + Math.max(s.x, s.z) * 0.9, c.z + Math.max(s.x, s.z) * 0.35);
+  yaw = 0; pitch = -1.2;
+}
+canvas.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, y: e.clientY, yaw, pitch }; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener("pointermove", (e) => {
+  if (!drag) return;
+  yaw = drag.yaw - (e.clientX - drag.x) * 0.003;
+  pitch = Math.max(-1.55, Math.min(1.55, drag.pitch - (e.clientY - drag.y) * 0.003));
+});
+canvas.addEventListener("pointerup", () => { drag = null; });
+canvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const fwd = new THREE.Vector3(0, 0, -1).applyEuler(camera.rotation);
+  camera.position.addScaledVector(fwd, -Math.sign(e.deltaY) * sceneSize() * 0.01 * (e.shiftKey ? 4 : 1));
+}, { passive: false });
+const keys = new Set();
+document.addEventListener("keydown", (e) => {
+  if (e.target.matches("input[type=text], textarea")) return;
+  const k = e.key.toLowerCase();
+  if (["w", "a", "s", "d", "q", "e", "arrowup", "arrowdown", "arrowleft", "arrowright", "shift"].includes(k)) {
+    keys.add(k);
+    if (k.startsWith("arrow")) e.preventDefault();
+  } else if (e.code === "Space" && !e.target.matches("button")) { e.preventDefault(); togglePlay(); }
+  else if (k === "h") document.body.classList.toggle("panel-hidden");
+  else if (k === "p") exportPng();
+  else if (k === "f") goOverview();
+  else if (k === "0") goHome();
+});
+document.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
+window.addEventListener("blur", () => keys.clear());
+
+// ── Lumières, à chaque image : les sons en cours, leur force, leur place ──
+function updateLights(dt) {
+  const size = sceneSize();
+  for (let i = 0; i < LIGHTS; i++) lightK[i] = 0;
+  let loud = 0;
+  if (spec && cloud) {
+    const t = audio.currentTime, fr = Math.min(spec.frames - 1, Math.max(0, Math.round(t * spec.fps)));
+    loud = spec.loud[fr];
+    const thr = 0.65 - 0.5 * S.sens;               // force minimale d'un son pour qu'il éclaire
+    const up = 1 - Math.exp(-dt / LIGHT.attack), down = 1 - Math.exp(-dt / LIGHT.release);
+    const live = [];
+    for (let j = firstAfter(spec.peaks, t - 6), to = firstAfter(spec.peaks, t + 0.05); j < to; j++) {
+      const p = spec.peaks[j];
+      if (p.v < thr || p.t0 > t + 0.05 || p.t1 + 2 < t) { p.glow = 0; continue; }
+      // force maintenant : ce qui ressort du fond dans sa bande de fréquences, à cet instant
+      let target = 0;
+      if (t <= p.t1 + 0.05) {
+        for (let q = 0; q <= 4; q++) {
+          const b = Math.round((p.lo + (p.hi - p.lo) * q / 4) * (BANDS - 1));
+          target = Math.max(target, spec.sal[fr * BANDS + b] / 255);
+        }
+        target = Math.min(1.5, target * 1.6);
+      }
+      p.glow = (p.glow || 0) + (target - (p.glow || 0)) * (target > (p.glow || 0) ? up : down);
+      if (p.glow > 0.01) live.push(p);
+    }
+    // les vagues finies partent (et toutes celles « à venir », si l'on a sauté en arrière dans le son)
+    waves = waves.filter((w) => t - w.born <= waveLife(w) && w.born - t < 0.5);
+    // gros sons : tant qu'ils sonnent, ils envoient une vague, puis une autre, à leur rythme
+    for (const p of live) {
+      if (p.glow < 0.08) continue;
+      if (p.nextWave === undefined || p.nextWave > t + 2) p.nextWave = t;
+      if (t < p.nextWave) continue;
+      emit(soundPos(p, new THREE.Vector3()), t, p.glow * (0.7 + 0.8 * p.v),
+        // taille au hasard : certains gros sons éclairent large ; les graves portent plus loin
+        (0.6 + 2.2 * Math.pow(hash(p.id + 0.13), 2)) * (0.7 + 0.8 * (1 - p.f01)));
+      p.nextWave = t + 0.3 + 0.5 * hash(p.id + 0.5);
+    }
+    spawnSparks(t, fr, dt);
+    // les vagues dessinées : les plus vives maintenant
+    const vivid = waves.map((w) => ({ w, v: w.k * Math.exp(-Math.max(0, t - w.born) / waveLife(w)) }))
+      .sort((a, b) => b.v - a.v).slice(0, LIGHTS);
+    const pos = markerGeo.attributes.position, mk = markerGeo.attributes.aK;
+    for (let i = 0; i < LIGHTS; i++) {
+      const w = vivid[i]?.w;
+      if (!w) { mk.array[i] = 0; continue; }
+      lightP[i].set(w.pos.x, w.pos.y, w.pos.z, w.reach);
+      lightK[i] = w.k;
+      lightT[i] = w.born;
+      pos.setXYZ(i, w.pos.x, w.pos.y, w.pos.z);
+      // le point de la source s'éclaire au départ de la vague, puis s'éteint
+      const age = t - w.born;
+      mk.array[i] = age < 0 ? 0 : w.k * Math.sqrt(w.reach) * Math.exp(-age / 0.25);
+    }
+    pos.needsUpdate = true; mk.needsUpdate = true;
+    $("timeLabel").textContent = fmt(t);
+    if (!seeking) $("seek").value = t / spec.duration;
+  }
+  for (let j = 0; j < LIGHTS / 4; j++) {
+    dK[j].value.set(lightK[j * 4], lightK[j * 4 + 1], lightK[j * 4 + 2], lightK[j * 4 + 3]);
+    dT[j].value.set(lightT[j * 4], lightT[j * 4 + 1], lightT[j * 4 + 2], lightT[j * 4 + 3]);
+  }
+  lightMisc.set(LIGHT.ambient + loud * LIGHT.breath, S.reach * size, LIGHT.grain, audio.currentTime);
+  lightWave.set(WAVE.speed * size, WAVE.shell * size, WAVE.decay, WAVE.fade);
+  if (splats && splats.visible) splats.updateVersion();   // les splats sont recalculés avec la lumière
+}
+let seeking = false;
+
+// ── Boucle ──
+let last = performance.now();
+renderer.setAnimationLoop((nowMs) => {
+  const dt = Math.min(0.1, (nowMs - last) / 1000); last = nowMs;
+  camera.rotation.set(pitch, yaw, 0);
+  const v = S.speed * sceneSize() * 0.25 * (keys.has("shift") ? 4 : 1) * dt;
+  const fwd = new THREE.Vector3(0, 0, -1).applyEuler(camera.rotation);
+  const right = new THREE.Vector3(1, 0, 0).applyEuler(camera.rotation);
+  const k = (a, b) => keys.has(a) || keys.has(b);
+  if (k("w", "arrowup")) camera.position.addScaledVector(fwd, v);
+  if (k("s", "arrowdown")) camera.position.addScaledVector(fwd, -v);
+  if (k("d", "arrowright")) camera.position.addScaledVector(right, v);
+  if (k("a", "arrowleft")) camera.position.addScaledVector(right, -v);
+  if (keys.has("e")) camera.position.y += v;
+  if (keys.has("q")) camera.position.y -= v;
+  if (S.auto) camera.position.addScaledVector(fwd, v * 0.3);
+  updateLights(dt);
+  renderer.render(scene, camera);
+  const p = camera.position;
+  $("viewInfo").textContent = `x ${p.x.toFixed(2)}  y ${p.y.toFixed(2)}  z ${p.z.toFixed(2)}`;
+});
+
+// ── Export ──
+function exportPng() {
+  renderer.render(scene, camera);
+  canvas.toBlob((blob) => {
+    const url = URL.createObjectURL(blob), a = document.createElement("a");
+    a.href = url; a.download = `splats-${(fileName || "scene").replace(/\.[^.]+$/, "")}.png`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, "image/png");
+}
+
+// ── Boutons, dépôt de fichier ──
+$("loadBtn").addEventListener("click", () => $("fileInput").click());
+$("fileInput").addEventListener("change", () => loadFile($("fileInput").files[0]));
+$("exportBtn").addEventListener("click", exportPng);
+$("homeBtn").addEventListener("click", goHome);
+$("frameBtn").addEventListener("click", goOverview);
+$("playBtn").addEventListener("click", togglePlay);
+$("soundBtn").addEventListener("click", () => $("soundInput").click());
+$("soundInput").addEventListener("change", () => loadSoundFile($("soundInput").files[0]));
+$("seek").addEventListener("input", () => {
+  seeking = true;
+  if (spec && isFinite(audio.duration)) audio.currentTime = parseFloat($("seek").value) * audio.duration;
+});
+$("seek").addEventListener("change", () => { seeking = false; });
+$("privacyBtn").addEventListener("click", () => $("privacyDialog").showModal());
+window.addEventListener("dragover", (e) => { e.preventDefault(); document.body.classList.add("dragging"); });
+window.addEventListener("dragleave", (e) => { if (!e.relatedTarget) document.body.classList.remove("dragging"); });
+window.addEventListener("drop", (e) => {
+  e.preventDefault();
+  document.body.classList.remove("dragging");
+  const files = Array.from(e.dataTransfer.files);
+  const ply = files.find((f) => /\.ply$/i.test(f.name));
+  const snd = files.find((f) => f.type.startsWith("audio/") || /\.(wav|aiff?|flac|mp3|ogg|m4a)$/i.test(f.name));
+  if (ply) loadFile(ply);
+  if (snd) loadSoundFile(snd);
+});
+
+// tout replier / tout déplier
+const sections = () => Array.from(document.querySelectorAll("#panel .section"));
+function paintFold() { $("foldBtn").textContent = sections().every((s) => s.classList.contains("collapsed")) ? "+" : "–"; }
+$("foldBtn").addEventListener("click", () => {
+  const close = !sections().every((s) => s.classList.contains("collapsed"));
+  for (const s of sections()) {
+    s.classList.toggle("collapsed", close);
+    s.querySelector(":scope > h2")?.setAttribute("aria-expanded", String(!close));
+  }
+  paintFold();
+});
+document.querySelectorAll("#panel .section > h2").forEach((h) => h.addEventListener("click", () => requestAnimationFrame(paintFold)));
+paintFold();
+
+// Réinitialiser : les réglages de la page au chargement, et la caméra au départ
+const initial = Array.from(document.querySelectorAll("#panel :is(input, select)")).filter((el) => el.type !== "file" && el.id !== "seek")
+  .map((el) => [el, el.type === "checkbox" ? el.checked : el.value]);
+$("resetBtn").addEventListener("click", () => {
+  for (const [el, v] of initial) {
+    if (el.type === "checkbox") el.checked = v; else el.value = v;   // l'interface commune repeint seule
+  }
+  readState();
+  goHome();
+});
+
+resize();
+readState();
+loadDefault();
+loadDefaultSound();
+</script>
+</body>
+</html>

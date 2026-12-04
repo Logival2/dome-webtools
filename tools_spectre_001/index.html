@@ -1,0 +1,1341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Spectral travel 001</title>
+<!-- interface commune des outils (verre, typo, sliders), copiée dans le dossier de l'outil pour qu'il s'ouvre seul, puis la mise en page propre à l'outil -->
+<link rel="stylesheet" href="ui/ui_001.css" />
+<link rel="stylesheet" href="style.css" />
+<script defer src="ui/ui_001.js"></script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body data-mobile="ok" data-layout="fullscreen">
+
+<!-- Rendu plein écran, puis le calque de données par-dessus -->
+<canvas id="gl"></canvas>
+<canvas id="overlay"></canvas>
+<p id="status" class="mono">Loading…</p>
+
+<!-- Panneau latéral (paramètres)
+     Principe : le spectrogramme du son (temps × fréquence) devient un espace en 3D.
+     Le temps est la profondeur : la caméra avance dans le son au rythme de la lecture.
+     Chaque point est une particule, d'autant plus dense que le son est fort à cette fréquence ;
+     ce qui sort du bruit de fond (un cri, un appel) devient un « événement », repéré et suivi. -->
+<aside id="panel">
+
+  <!-- En-tête : retour, titre, tout replier / déplier -->
+  <header id="panelHead">
+    <a class="backLink" href="../" title="Back to all tools">←</a>
+    <h1 id="miniTitle">Spectral travel 001</h1>
+    <button id="foldBtn" type="button" title="Fold or unfold every section">+</button>
+  </header>
+
+  <!-- Lecture : le son entier en spectrogramme, lecteur, export -->
+  <div class="section" id="playSection">
+    <h2>Play</h2>
+    <canvas id="strip" width="460" height="120" title="The whole sound, as a spectrogram · click to jump"></canvas>
+    <div id="timeRow"><span id="timeLabel">0:00</span><span id="durLabel">0:00</span></div>
+    <input id="seek" type="range" min="0" max="1" step="0.001" value="0" aria-label="Position" />
+    <div id="transport">
+      <button id="rewindBtn" type="button" title="Back to the start · Home"><svg viewBox="0 0 10 10"><path d="M1 1h1.5v8H1zM9 1v8L3 5z"/></svg></button>
+      <button id="playBtn" type="button" title="Play / pause · Space"><svg viewBox="0 0 10 10"><path id="playIcon" d="M2 1l7 4-7 4z"/></svg></button>
+      <button id="loadBtn" type="button" title="Any sound file · or drop it on the image">Load</button>
+      <input id="fileInput" type="file" accept="audio/*,.wav,.aif,.aiff,.flac,.mp3,.ogg,.m4a" hidden />
+    </div>
+    <div id="exportRow">
+      <button id="exportBtn" type="button" title="Image of the current view · P">PNG</button>
+      <button id="recordBtn" type="button" title="Video with sound, from here until you stop · R">Record</button>
+    </div>
+    <p class="hint" id="soundInfo"></p>
+  </div>
+
+  <!-- Canaux : le spectre spatialisé, un spectrogramme par haut-parleur, et un radar vu de dessus -->
+  <div class="section" id="chanSection">
+    <h2>Spatial audio</h2>
+    <!-- spectrogrammes par canal : gardés dans le code, masqués (retirer « hidden » pour les revoir) -->
+    <canvas id="chanView" width="460" height="300" title="One spectrogram per channel · click to jump" hidden></canvas>
+    <canvas id="radar" width="320" height="320" title="Seen from above, front at the top: energy of each speaker, the direction the sound comes from, and the events near the playhead"></canvas>
+    <p class="hint" id="chanInfo"></p>
+  </div>
+
+  <!-- Son : ce que les particules montrent -->
+  <div class="section collapsed">
+    <h2>Sound</h2>
+    <div class="row"><label for="events" title="0 = the whole spectrogram · 1 = only what stands out from the background noise (calls, cries, clicks)">Events</label><input id="events" type="range" min="0" max="1" step="0.01" value="0.7" /></div>
+    <div class="row"><label for="sens" title="Low = only the loudest sounds · high = even faint ones">Sensitivity</label><input id="sens" type="range" min="0" max="1" step="0.01" value="0.5" /></div>
+    <label class="check" title="Each speaker sounds from its own direction around you · off = the same sound everywhere"><input id="spatial" type="checkbox" checked /><span>Spatial</span></label>
+  </div>
+
+  <!-- Espace : on reste au centre, immobile ; le spectre de l'instant nous entoure, chaque haut-parleur dans sa direction -->
+  <div class="section collapsed">
+    <h2>Space</h2>
+    <div class="row">
+      <label for="shapeSelect">Shape</label>
+      <select id="shapeSelect" class="asPills">
+        <option value="0" selected>Dome</option>
+        <option value="1">Wall</option>
+        <option value="2">Floor</option>
+        <option value="3">Hybrid</option>
+      </select>
+    </div>
+    <div class="row"><label for="radius" title="Size of the space around you">Radius</label><input id="radius" type="range" min="0.5" max="10" step="0.05" value="3" /></div>
+    <div class="row"><label for="relief" title="Loud sounds come closer to you">Relief</label><input id="relief" type="range" min="0" max="1.5" step="0.01" value="0.55" /></div>
+    <div class="row"><label for="memory" title="The last seconds of sound move away from you, like a wave leaving · 0 = only the present instant">Memory</label><input id="memory" type="range" min="0" max="3" step="0.05" value="0.6" /></div>
+    <div class="row"><label for="wander" title="The head moves slightly, like an insect hovering · drag on the image to look around, double-click to look ahead">Wander</label><input id="wander" type="range" min="0" max="1" step="0.01" value="0.3" /></div>
+  </div>
+
+  <!-- Matière : les points, leur dérive organique, les éclats sur les attaques -->
+  <div class="section collapsed">
+    <h2>Matter</h2>
+    <div class="row"><label for="count" title="Number of particles (heavier above 1.5 M)">Points</label><input id="count" data-unit="k" type="range" min="100" max="3000" step="50" value="1250" /></div>
+    <div class="row"><label for="size" title="Size of a particle">Size</label><input id="size" type="range" min="0.003" max="0.12" step="0.001" value="0.019" /></div>
+    <div class="row"><label for="noise" title="The matter drifts and breathes">Organic</label><input id="noise" type="range" min="0" max="1" step="0.01" value="0.28" /></div>
+    <div class="row"><label for="burst" title="Sudden sounds burst outwards">Burst</label><input id="burst" type="range" min="0" max="3" step="0.01" value="0.9" /></div>
+  </div>
+
+  <!-- Rendu : palette, événements, halo, traînées -->
+  <div class="section collapsed">
+    <h2>Look</h2>
+    <div class="btnRow" id="palettes">
+      <button class="palette" type="button" data-palette="night">Night</button>
+      <button class="palette" type="button" data-palette="moss">Moss</button>
+      <button class="palette" type="button" data-palette="ember">Ember</button>
+      <button class="palette" type="button" data-palette="haze">Haze</button>
+      <button class="palette" type="button" data-palette="pigment">Pigment</button>
+      <button class="palette" type="button" data-palette="grey">Grey</button>
+    </div>
+    <div class="row"><label for="highlight" title="Events take the accent colour, grow and brighten">Highlight</label><input id="highlight" type="range" min="0" max="2" step="0.01" value="1" /></div>
+    <div class="row"><label for="bloom" title="Halo around the brightest points">Glow</label><input id="bloom" type="range" min="0" max="3" step="0.01" value="0.8" /></div>
+    <div class="row"><label for="trails" title="Each image lingers: streaks of motion (0 = off)">Trails</label><input id="trails" type="range" min="0" max="0.98" step="0.01" value="0" /></div>
+  </div>
+
+  <!-- Données : suivi des événements, traits techniques (inclus dans les exports) -->
+  <div class="section collapsed">
+    <h2>Data</h2>
+    <label class="check" title="Small marks and readings on the events"><input id="tracking" type="checkbox" checked /><span>Tracking</span></label>
+    <div class="row"><label for="tags" title="Most readings on screen at once">Tags</label><input id="tags" type="range" min="1" max="24" step="1" value="5" /></div>
+    <label class="check" title="Events joined in time order"><input id="links" type="checkbox" checked /><span>Links</span></label>
+    <label class="check" title="Frequency scale, seconds ahead, reticle, readout"><input id="grid" type="checkbox" /><span>Grid</span></label>
+  </div>
+
+  <footer id="panelFooter">
+    <button id="resetBtn" type="button">Reset</button>
+    <span class="keys" title="Space play · ←/→ 5 s · P png · R record · H hide">H hide</span>
+    <button id="privacyBtn" type="button">GDPR</button>
+  </footer>
+</aside>
+
+<!-- Notice de confidentialité (RGPD) -->
+<dialog id="privacyDialog" aria-labelledby="privacyTitle">
+  <h2 id="privacyTitle">Privacy · GDPR</h2>
+  <h3>Data controller</h3>
+  <p>Valentin Maynadié — contact: <a href="mailto:valentinmaynadie@gmail.com">valentinmaynadie@gmail.com</a></p>
+  <h3>Sounds and exports</h3>
+  <p>Sounds are analysed and drawn in your browser. Images and videos are made locally and nothing is sent to a server.</p>
+  <h3>Cookies and tracking</h3>
+  <p>This site uses no cookies, no analytics and no user accounts. Fonts are served with the page; the 3D library is loaded from a public CDN (jsDelivr).</p>
+  <h3>Your rights</h3>
+  <p>This site keeps no personal data. For any question about your rights (access, rectification, erasure, objection), write to the address above. You can also contact the CNIL, the French data protection authority (cnil.fr).</p>
+  <form method="dialog">
+    <button type="submit">Close</button>
+  </form>
+</dialog>
+
+<script type="module">
+// ═══════════════════════════════════════════════════════════════════
+// Spectral travel 001 — on reste immobile au centre du son.
+// 1. Le son entier est analysé (FFT, bandes en échelle logarithmique, chaque canal à part, attaques,
+//    et « événements » : ce qui sort du bruit de fond). Résultat rangé dans deux textures.
+// 2. Un nuage fixe de particules sur le GPU, tout autour de la caméra : chaque particule a une direction
+//    (azimut) et une fréquence. Le vertex shader lit le spectre de l'instant : chaque haut-parleur pèse
+//    selon l'écart entre sa direction et celle de la particule. Là où ça sonne, elle apparaît, se rapproche, s'agite.
+// 3. La caméra ne bouge pas : seule la musique avance. « Memory » garde les dernières secondes,
+//    qui s'éloignent comme une onde.
+// 4. Calque de données : les anomalies qui sonnent en ce moment sont encadrées dans leur direction.
+// ═══════════════════════════════════════════════════════════════════
+import * as THREE from "three";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { AfterimagePass } from "three/addons/postprocessing/AfterimagePass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+
+const $ = (id) => document.getElementById(id);
+const canvas = $("gl");
+const overlay = $("overlay"), octx = overlay.getContext("2d");
+const statusEl = $("status");
+const setStatus = (t) => { statusEl.textContent = t; statusEl.hidden = !t; };
+
+// ── Valeurs fixées (réglées une fois pour toutes ; les curseurs n'en gardent que l'essentiel) ──
+const FIXED = {
+  N: 2048,            // taille de FFT : ~43 images par seconde à 44,1 kHz
+  thick: 0.35,        // épaisseur de la couche de points autour de la surface
+  focus: 3,           // netteté de la spatialisation : plus haut, chaque haut-parleur est plus localisé
+  fov: 75,            // objectif
+  density: 1, dust: 0.03, soft: 1.4, contrast: 1.2,
+  noiseScale: 0.55,   // taille des volutes organiques
+  bright: 0.9, fog: 0.06,
+  bloomRadius: 0.55, bloomThreshold: 0.15,
+};
+// Palettes : grave, médium, aigu, brouillard, accent (événements), mélange
+const PALETTES = {
+  night:   { c: ["#0b1d5c", "#2e6cff", "#dcefff"], fog: "#000000", ev: "#ff9a2e", blend: "add" },
+  moss:    { c: ["#062417", "#1fa36a", "#d2ffe0"], fog: "#000000", ev: "#ff4fd2", blend: "add" },
+  ember:   { c: ["#3a0d00", "#ff6a1a", "#ffe5b8"], fog: "#000000", ev: "#7fd4ff", blend: "add" },
+  haze:    { c: ["#5c1f06", "#c9661d", "#f4c27c"], fog: "#f2e8d6", ev: "#1238ff", blend: "normal" },
+  pigment: { c: ["#25106b", "#ff2d6b", "#ffd3e2"], fog: "#05020b", ev: "#fff04a", blend: "add" },
+  grey:    { c: ["#222222", "#9a9a9a", "#ffffff"], fog: "#000000", ev: "#ff3b1f", blend: "add" },
+};
+let palette = "night";
+
+// ── Rendu ──
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
+const PR = Math.min(window.devicePixelRatio || 1, 2);
+renderer.setPixelRatio(PR);
+// une erreur de shader s'affiche au centre de l'écran plutôt que dans la console seule
+renderer.debug.onShaderError = (gl, program, vs, fs) => {
+  setStatus(`Shader error: ${gl.getShaderInfoLog(vs) || ""} ${gl.getShaderInfoLog(fs) || ""}`.trim());
+};
+window.addEventListener("error", (e) => { if (!/ResizeObserver/.test(e.message)) setStatus(`Error: ${e.message}`); });
+window.addEventListener("unhandledrejection", (e) => setStatus(`Error: ${e.reason?.message || e.reason}`));
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(FIXED.fov, 1, 0.01, 400);
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.8, FIXED.bloomRadius, FIXED.bloomThreshold);
+composer.addPass(bloomPass);
+const trailPass = new AfterimagePass(0);
+composer.addPass(trailPass);
+composer.addPass(new OutputPass());
+
+// ── Analyse du son ──
+const BANDS = 256, FMIN = 30, FMAX = 18000;
+const bandHz = (f01) => FMIN * Math.pow(FMAX / FMIN, f01);
+let spec = null;          // { tex, frames, fps, K, duration, mono, events, peaks }
+let audioBuffer = null;   // le son décodé, gardé pour relancer l'analyse
+let soundName = "";
+
+// FFT radix 2 en place
+function makeFFT(n) {
+  const rev = new Uint32Array(n);
+  const bits = Math.log2(n);
+  for (let i = 0; i < n; i++) { let r = 0; for (let b = 0; b < bits; b++) r |= ((i >> b) & 1) << (bits - 1 - b); rev[i] = r; }
+  const cos = new Float32Array(n / 2), sin = new Float32Array(n / 2);
+  for (let i = 0; i < n / 2; i++) { cos[i] = Math.cos(-2 * Math.PI * i / n); sin[i] = Math.sin(-2 * Math.PI * i / n); }
+  return (re, im) => {
+    for (let i = 0; i < n; i++) { const j = rev[i]; if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+    for (let len = 2; len <= n; len <<= 1) {
+      const half = len >> 1, step = n / len;
+      for (let i = 0; i < n; i += len) {
+        for (let k = 0; k < half; k++) {
+          const a = i + k, b = a + half, wr = cos[k * step], wi = sin[k * step];
+          const tr = re[b] * wr - im[b] * wi, ti = re[b] * wi + im[b] * wr;
+          re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti;
+        }
+      }
+    }
+  };
+}
+
+// Dispositions connues, selon le nombre de canaux du fichier : nom et direction (azimut en degrés,
+// 0 = devant, négatif = à gauche ; null = caisson de graves, sans direction)
+const LAYOUTS = {
+  1: { name: "mono", ch: [["C", 0]] },
+  2: { name: "stereo", ch: [["L", -30], ["R", 30]] },
+  4: { name: "quad", ch: [["L", -45], ["R", 45], ["Ls", -135], ["Rs", 135]] },
+  5: { name: "5.0", ch: [["L", -30], ["R", 30], ["C", 0], ["Ls", -110], ["Rs", 110]] },
+  6: { name: "5.1", ch: [["L", -30], ["R", 30], ["C", 0], ["LFE", null], ["Ls", -110], ["Rs", 110]] },
+};
+function layoutFor(count) {
+  if (LAYOUTS[count]) return LAYOUTS[count];
+  // autre nombre : canaux répartis régulièrement en cercle
+  return { name: `${count} ch`, ch: Array.from({ length: count }, (_, i) => [`${i + 1}`, Math.round(-180 + 360 * (i + 0.5) / count)]) };
+}
+
+async function analyse(buffer, N) {
+  const sr = buffer.sampleRate, hop = N / 2;
+  const C = buffer.numberOfChannels, layout = layoutFor(C);
+  const chans = Array.from({ length: C }, (_, c) => buffer.getChannelData(c));
+  const frames = Math.max(1, Math.floor((chans[0].length - N) / hop) + 1);
+  const fft = makeFFT(N);
+  const win = new Float32Array(N);
+  for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (N - 1));
+  // bandes logarithmiques : bornes en indices de FFT
+  const lo = new Float32Array(BANDS), hi = new Float32Array(BANDS);
+  for (let b = 0; b < BANDS; b++) {
+    lo[b] = FMIN * Math.pow(FMAX / FMIN, b / BANDS) / sr * N;
+    hi[b] = FMIN * Math.pow(FMAX / FMIN, (b + 1) / BANDS) / sr * N;
+  }
+  // chaque canal est analysé ; la 3D garde un côté gauche et un côté droit : chaque canal y verse
+  // sa puissance selon sa direction (à gauche → gauche, devant → moitié-moitié, à droite → droite)
+  const wL = layout.ch.map(([, az]) => az === null ? 0 : az < -5 ? 1 : az > 5 ? 0 : 0.5);
+  const wR = layout.ch.map(([, az]) => az === null ? 0 : az > 5 ? 1 : az < -5 ? 0 : 0.5);
+  const n = frames * BANDS;
+  const powL = new Float32Array(n), powR = new Float32Array(n);
+  const chDb = Array.from({ length: C }, () => new Uint8Array(n));   // dB de chaque canal, au demi-dB, de −120 à +7
+  const re = new Float32Array(N), im = new Float32Array(N), mag = new Float32Array(N / 2 + 1);
+  const norm = 2 / N * 2; // Hann ≈ ½ d'amplitude
+  let t0 = performance.now();
+  for (let f = 0; f < frames; f++) {
+    for (let c = 0; c < C; c++) {
+      const x = chans[c], off = f * hop;
+      for (let i = 0; i < N; i++) { re[i] = (x[off + i] || 0) * win[i]; im[i] = 0; }
+      fft(re, im);
+      for (let k = 0; k <= N / 2; k++) mag[k] = Math.hypot(re[k], im[k]) * norm;
+      for (let b = 0; b < BANDS; b++) {
+        let m;
+        if (hi[b] - lo[b] < 1) {                 // bande plus fine qu'un bin : interpolation
+          const p = (lo[b] + hi[b]) / 2, k = Math.floor(p), t = p - k;
+          m = mag[k] * (1 - t) + mag[Math.min(k + 1, N / 2)] * t;
+        } else {                                  // sinon le maximum des bins de la bande
+          m = 0;
+          for (let k = Math.floor(lo[b]); k <= Math.min(N / 2, Math.ceil(hi[b])); k++) if (mag[k] > m) m = mag[k];
+        }
+        const i = f * BANDS + b, pw = m * m;
+        powL[i] += pw * wL[c]; powR[i] += pw * wR[c];
+        chDb[c][i] = Math.min(255, Math.max(0, (10 * Math.log10(pw + 1e-18) + 120) * 2));
+      }
+    }
+    if (performance.now() - t0 > 30) {           // on rend la main au navigateur
+      setStatus(`Analysing the sound (${layout.name})… ${Math.round(f / frames * 100)} %`);
+      await new Promise((r) => setTimeout(r));
+      t0 = performance.now();
+    }
+  }
+  const db = [new Float32Array(n), new Float32Array(n)];
+  for (let i = 0; i < n; i++) { db[0][i] = 10 * Math.log10(powL[i] + 1e-18); db[1][i] = 10 * Math.log10(powR[i] + 1e-18); }
+  // niveau de référence : le haut du spectre (99,5e centile), puis 72 dB de dynamique
+  const sample = [];
+  for (let i = 0; i < db[0].length; i += 97) sample.push(db[0][i], db[1][i]);
+  sample.sort((a, b) => a - b);
+  const top = sample[Math.floor(sample.length * 0.995)], range = 72, bottom = top - range;
+
+  // niveaux 0…1 : gauche, droite, moyenne
+  const vL = new Float32Array(n), vR = new Float32Array(n), vM = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    vL[i] = Math.min(1, Math.max(0, (db[0][i] - bottom) / range));
+    vR[i] = Math.min(1, Math.max(0, (db[1][i] - bottom) / range));
+    vM[i] = (vL[i] + vR[i]) / 2;
+  }
+
+  // ── Événements : ce qui sort du bruit de fond ──
+  // Pour chaque bande, on mesure son niveau habituel (moyenne glissante sur ~3 s) et son agitation
+  // habituelle (écart moyen à ce niveau). La nappe continue (chœur d'insectes, pluie) a un niveau haut
+  // mais stable ; le vent dans les graves est agité. Un cri d'animal sort nettement des deux :
+  // saillance = niveau − habituel − 2 × agitation. Aller et retour dans le temps : rien ne traîne.
+  setStatus("Separating events from the background…");
+  await new Promise((r) => setTimeout(r));
+  const fps = sr / hop;
+  const k = 1 / (fps * 3);
+  const smooth2 = (src, out) => {                    // lissage exponentiel aller + retour, par bande
+    const tmp = new Float32Array(frames);
+    for (let b = 0; b < BANDS; b++) {
+      let g = src[b];
+      for (let f = 0; f < frames; f++) { g += (src[f * BANDS + b] - g) * k; tmp[f] = g; }
+      g = src[(frames - 1) * BANDS + b];
+      for (let f = frames - 1; f >= 0; f--) { g += (src[f * BANDS + b] - g) * k; out[f * BANDS + b] = (g + tmp[f]) / 2; }
+    }
+  };
+  const mean = new Float32Array(n), dev = new Float32Array(n), absd = new Float32Array(n);
+  smooth2(vM, mean);
+  for (let i = 0; i < n; i++) absd[i] = Math.abs(vM[i] - mean[i]);
+  smooth2(absd, dev);
+  // ~22 dB au-dessus du seuil = saillance pleine
+  const salRaw = new Float32Array(n);
+  for (let i = 0; i < n; i++) salRaw[i] = Math.min(1, Math.max(0, (vM[i] - mean[i] - 2 * dev[i] - 0.02) / 0.3));
+  // léger flou 3 × 3 (temps × fréquence) : les cris restent nets, le moucheté du bruit s'efface
+  const sal = new Float32Array(n);
+  for (let f = 0; f < frames; f++) for (let b = 0; b < BANDS; b++) {
+    let s = 0, w = 0;
+    for (let df = -1; df <= 1; df++) for (let dbd = -1; dbd <= 1; dbd++) {
+      const ff = f + df, bb = b + dbd;
+      if (ff < 0 || ff >= frames || bb < 0 || bb >= BANDS) continue;
+      const kk = (df === 0 ? 2 : 1) * (dbd === 0 ? 2 : 1);
+      s += salRaw[ff * BANDS + bb] * kk; w += kk;
+    }
+    sal[f * BANDS + b] = s / w;
+  }
+
+  // ── Pics d'événements, pour le calque de données ──
+  // candidats : maxima locaux nets ; puis on garde les plus forts, espacés (≥ 0,3 s ou ≥ 14 bandes)
+  const cand = [];
+  for (let f = 1; f < frames - 1; f++) for (let b = 1; b < BANDS - 1; b++) {
+    const i = f * BANDS + b, v = sal[i];
+    if (v < 0.3) continue;
+    if (v < sal[i - 1] || v < sal[i + 1] || v < sal[i - BANDS] || v < sal[i + BANDS]) continue;
+    cand.push(i);
+  }
+  cand.sort((a, b) => sal[b] - sal[a]);
+  const tf = Math.round(fps * 0.3), tb = 14, bucket = new Map(), peaks = [];
+  for (const i of cand) {
+    const f = Math.floor(i / BANDS), b = i % BANDS, key = Math.floor(f / tf);
+    let clash = false;
+    for (let kb = key - 1; kb <= key + 1 && !clash; kb++) {
+      for (const p of bucket.get(kb) || []) if (Math.abs(p.f - f) < tf && Math.abs(p.b - b) < tb) { clash = true; break; }
+    }
+    if (clash) continue;
+    const p = { f, b, t: f / fps, f01: b / (BANDS - 1), v: sal[i], side: vR[i] >= vL[i] ? 1 : -1,
+      hz: bandHz((b + 0.5) / BANDS), dB: (vM[i] - mean[i]) * range };
+    peaks.push(p);
+    if (!bucket.has(key)) bucket.set(key, []);
+    bucket.get(key).push(p);
+    if (peaks.length >= 6000) break;
+  }
+  // étendue de chaque événement : la zone d'un seul tenant autour du pic, tant que la saillance
+  // reste au-dessus de 40 % du pic (bornée à ±2 s et ±60 bandes) → début, fin, fréquences basse et haute
+  const maxDf = Math.round(fps * 2), maxDb = 60;
+  for (const p of peaks) {
+    const thr = Math.max(0.1, p.v * 0.4);
+    let f0 = p.f, f1 = p.f, b0 = p.b, b1 = p.b, count = 0;
+    const start = p.f * BANDS + p.b, stack = [start], seen = new Set([start]);
+    while (stack.length && count < 6000) {
+      const i = stack.pop(); count++;
+      const f = (i / BANDS) | 0, b = i % BANDS;
+      if (f < f0) f0 = f; if (f > f1) f1 = f; if (b < b0) b0 = b; if (b > b1) b1 = b;
+      for (const [df, dbd] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const ff = f + df, bb = b + dbd;
+        if (ff < 0 || ff >= frames || bb < 0 || bb >= BANDS) continue;
+        if (Math.abs(ff - p.f) > maxDf || Math.abs(bb - p.b) > maxDb) continue;
+        const j = ff * BANDS + bb;
+        if (seen.has(j) || sal[j] < thr) continue;
+        seen.add(j); stack.push(j);
+      }
+    }
+    p.t0 = f0 / fps; p.t1 = (f1 + 1) / fps;
+    p.lo = b0 / (BANDS - 1); p.hi = b1 / (BANDS - 1);
+  }
+  // direction de chaque événement : la puissance de chaque canal autour du pic (3 × 3), chaque canal
+  // tirant vers sa direction ; la somme des vecteurs donne l'azimut d'où vient le son
+  const chPow = (c, i) => Math.pow(10, (chDb[c][i] / 2 - 120) / 10);
+  for (const p of peaks) {
+    let vx = 0, vy = 0;
+    layout.ch.forEach(([, az], c) => {
+      if (az === null) return;
+      let w = 0;
+      for (let df = -1; df <= 1; df++) for (let dbd = -1; dbd <= 1; dbd++) {
+        const ff = p.f + df, bb = p.b + dbd;
+        if (ff >= 0 && ff < frames && bb >= 0 && bb < BANDS) w += chPow(c, ff * BANDS + bb);
+      }
+      vx += w * Math.sin(az * Math.PI / 180); vy += w * Math.cos(az * Math.PI / 180);
+    });
+    p.az = Math.round(Math.atan2(vx, vy) * 180 / Math.PI);
+  }
+  // ── Regroupement : plutôt que beaucoup de petites anomalies, quelques grosses ──
+  // Les pics dont les zones se touchent ou sont proches (≤ 0,6 s et ≤ 30 bandes d'écart) forment une seule
+  // anomalie : sa zone est l'union des leurs (bornée à 5 s), ses valeurs sont celles du pic le plus fort.
+  // Un pic isolé et faible est écarté.
+  const gapT = 0.6, gapB = 30 / (BANDS - 1), maxSpan = 5;
+  const groups = [];
+  for (const p of [...peaks].sort((a, b) => b.v - a.v)) {
+    const g = groups.find((q) =>
+      p.t0 < q.t1 + gapT && p.t1 > q.t0 - gapT && p.lo < q.hi + gapB && p.hi > q.lo - gapB &&
+      Math.max(q.t1, p.t1) - Math.min(q.t0, p.t0) <= maxSpan);
+    if (g) {
+      g.t0 = Math.min(g.t0, p.t0); g.t1 = Math.max(g.t1, p.t1);
+      g.lo = Math.min(g.lo, p.lo); g.hi = Math.max(g.hi, p.hi);
+      g.n++;
+    } else groups.push({ ...p, n: 1 });
+  }
+  peaks.length = 0;
+  for (const g of groups) if (g.n >= 2 || g.v >= 0.5) peaks.push(g);
+  // énergie de chaque canal, image par image (pour le radar de l'onglet Channels)
+  const energy = new Float32Array(frames * C);
+  for (let c = 0; c < C; c++) for (let f = 0; f < frames; f++) {
+    let s = 0;
+    for (let b = 0; b < BANDS; b++) s += Math.min(1, Math.max(0, (chDb[c][f * BANDS + b] / 2 - 120 - bottom) / range));
+    energy[f * C + c] = s / BANDS;
+  }
+  peaks.sort((a, b) => a.t - b.t);
+  peaks.forEach((p, j) => { p.id = j + 1; });
+
+  // textures : chaque ligne range K images de BANDS bandes.
+  // A : niveaux des canaux 1 à 4 · B : canaux 5 et 6, attaques, événements (au-delà de 6 canaux, les suivants sont ignorés)
+  const maxTex = renderer.capabilities.maxTextureSize;
+  const K = Math.max(1, Math.floor(Math.min(maxTex, 16384) / BANDS));
+  const texW = K * BANDS, texH = Math.ceil(frames / K);
+  if (texH > maxTex) throw new Error("Sound too long for this graphics card");
+  const dataA = new Uint8Array(texW * texH * 4), dataB = new Uint8Array(texW * texH * 4);
+  const mono = new Uint8Array(n), events = new Uint8Array(n);
+  const prev = new Float32Array(BANDS);
+  const CH = Math.min(C, 6);
+  const lvl = (c, i) => Math.min(1, Math.max(0, (chDb[c][i] / 2 - 120 - bottom) / range));
+  for (let f = 0; f < frames; f++) {
+    const row = Math.floor(f / K), col0 = (f % K) * BANDS;
+    for (let b = 0; b < BANDS; b++) {
+      const i = f * BANDS + b, m = vM[i];
+      const flux = Math.min(1, Math.max(0, m - prev[b]) * 6);
+      prev[b] = prev[b] * 0.6 + m * 0.4;          // référence lissée : on ne garde que ce qui surgit
+      const o = (row * texW + col0 + b) * 4;
+      for (let c = 0; c < CH; c++) { const v = lvl(c, i) * 255; if (c < 4) dataA[o + c] = v; else dataB[o + c - 4] = v; }
+      dataB[o + 2] = flux * 255; dataB[o + 3] = sal[i] * 255;
+      mono[i] = m * 255; events[i] = sal[i] * 255;
+    }
+  }
+  const mk = (d) => {
+    const tx = new THREE.DataTexture(d, texW, texH, THREE.RGBAFormat, THREE.UnsignedByteType);
+    tx.minFilter = tx.magFilter = THREE.NearestFilter;
+    tx.needsUpdate = true;
+    return tx;
+  };
+  return { texA: mk(dataA), texB: mk(dataB), frames, fps, K, duration: buffer.duration, mono, events, peaks, N,
+    channels: { layout, C, chDb, energy, bottom, range } };
+}
+
+// ── Particules ──
+const NOISE_GLSL = /* glsl */`
+// bruit simplex 3D (Ashima Arts, MIT)
+vec3 mod289(vec3 x){return x-floor(x*(1./289.))*289.;}
+vec4 mod289(vec4 x){return x-floor(x*(1./289.))*289.;}
+vec4 permute(vec4 x){return mod289(((x*34.)+1.)*x);}
+vec4 taylorInvSqrt(vec4 r){return 1.79284291400159-0.85373472095314*r;}
+float snoise(vec3 v){
+  const vec2 C=vec2(1./6.,1./3.); const vec4 D=vec4(0.,.5,1.,2.);
+  vec3 i=floor(v+dot(v,C.yyy)); vec3 x0=v-i+dot(i,C.xxx);
+  vec3 g=step(x0.yzx,x0.xyz); vec3 l=1.-g; vec3 i1=min(g.xyz,l.zxy); vec3 i2=max(g.xyz,l.zxy);
+  vec3 x1=x0-i1+C.xxx; vec3 x2=x0-i2+C.yyy; vec3 x3=x0-D.yyy;
+  i=mod289(i);
+  vec4 p=permute(permute(permute(i.z+vec4(0.,i1.z,i2.z,1.))+i.y+vec4(0.,i1.y,i2.y,1.))+i.x+vec4(0.,i1.x,i2.x,1.));
+  float n_=.142857142857; vec3 ns=n_*D.wyz-D.xzx;
+  vec4 j=p-49.*floor(p*ns.z*ns.z); vec4 x_=floor(j*ns.z); vec4 y_=floor(j-7.*x_);
+  vec4 x=x_*ns.x+ns.yyyy; vec4 y=y_*ns.x+ns.yyyy; vec4 h=1.-abs(x)-abs(y);
+  vec4 b0=vec4(x.xy,y.xy); vec4 b1=vec4(x.zw,y.zw);
+  vec4 s0=floor(b0)*2.+1.; vec4 s1=floor(b1)*2.+1.; vec4 sh=-step(h,vec4(0.));
+  vec4 a0=b0.xzyw+s0.xzyw*sh.xxyy; vec4 a1=b1.xzyw+s1.xzyw*sh.zzww;
+  vec3 p0=vec3(a0.xy,h.x); vec3 p1=vec3(a0.zw,h.y); vec3 p2=vec3(a1.xy,h.z); vec3 p3=vec3(a1.zw,h.w);
+  vec4 norm=taylorInvSqrt(vec4(dot(p0,p0),dot(p1,p1),dot(p2,p2),dot(p3,p3)));
+  p0*=norm.x; p1*=norm.y; p2*=norm.z; p3*=norm.w;
+  vec4 m=max(.6-vec4(dot(x0,x0),dot(x1,x1),dot(x2,x2),dot(x3,x3)),0.); m=m*m;
+  return 42.*dot(m*m,vec4(dot(p0,x0),dot(p1,x1),dot(p2,x2),dot(p3,x3)));
+}`;
+
+const vertexShader = /* glsl */`
+attribute vec4 aRand;    // x : direction (azimut) · y : fréquence · z : écart à la surface · w : âge (mémoire)
+attribute vec2 aRand2;   // x : seuil d'apparition · y : taille, écart
+uniform sampler2D uSpecA, uSpecB;
+uniform float uK, uBands, uFrames, uFps, uDur;
+uniform float uTime, uMemory, uShape, uRadius, uRelief, uThick;
+uniform float uFloor, uGain, uContrast, uSpatial, uDensity, uDust;
+uniform float uSize, uScale, uNoise, uNoiseScale, uFlowT, uBurst, uFog;
+uniform float uEvents, uEvFloor, uHighlight, uFocus, uChans;
+uniform float uAz[6], uLfe[6];
+varying float vA, vFreq, vAlpha, vFog, vFlux, vEv;
+${NOISE_GLSL}
+
+ivec2 texelOf(float f, float b){
+  f = clamp(f, 0., uFrames - 1.);
+  float row = floor(f / uK);
+  float col = (f - row * uK) * uBands + b;
+  return ivec2(int(col), int(row));
+}
+// spectre à l'instant t (secondes), fréquence f (0 grave → 1 aigu), interpolé, dans les deux textures
+void specAt(float t, float f, out vec4 A, out vec4 B){
+  A = vec4(0.); B = vec4(0.);
+  if (t < 0. || t > uDur) return;
+  float fr = t * uFps, f0 = floor(fr), ft = fr - f0;
+  float bb = f * (uBands - 1.), b0 = floor(bb), bt = bb - b0, b1 = min(b0 + 1., uBands - 1.);
+  ivec2 p00 = texelOf(f0, b0), p01 = texelOf(f0, b1), p10 = texelOf(f0 + 1., b0), p11 = texelOf(f0 + 1., b1);
+  A = mix(mix(texelFetch(uSpecA, p00, 0), texelFetch(uSpecA, p01, 0), bt), mix(texelFetch(uSpecA, p10, 0), texelFetch(uSpecA, p11, 0), bt), ft);
+  B = mix(mix(texelFetch(uSpecB, p00, 0), texelFetch(uSpecB, p01, 0), bt), mix(texelFetch(uSpecB, p10, 0), texelFetch(uSpecB, p11, 0), bt), ft);
+}
+
+void main(){
+  float mem = step(0.001, uMemory);
+  float age = aRand.w * mem;                         // 0 = l'instant présent → 1 = le plus loin dans la mémoire
+  float tP = uTime - age * uMemory;
+  float az = (aRand.x * 2. - 1.) * 3.1415926;        // 0 = devant, positif = à droite
+  float f = aRand.y;
+
+  vec4 A, B;
+  specAt(tP, f, A, B);
+  float lv[6] = float[6](A.r, A.g, A.b, A.a, B.r, B.g);
+  // niveau dans cette direction : chaque haut-parleur pèse selon son écart d'angle ;
+  // le caisson de graves (LFE) n'a pas de direction : il nourrit les graves partout
+  float s = 0., w = 0., lfe = 0., sumL = 0., n = 0.;
+  for (int c = 0; c < 6; c++) {
+    if (float(c) >= uChans) break;
+    if (uLfe[c] > 0.5) { lfe = lv[c]; continue; }
+    float k = pow(0.5 + 0.5 * cos(az - uAz[c]), uFocus) + 0.02;
+    s += k * lv[c]; w += k; sumL += lv[c]; n += 1.;
+  }
+  float mean = n > 0. ? sumL / n : lfe;
+  float amp = mix(mean, w > 0. ? s / w : lfe, uSpatial);
+  amp = max(amp, lfe * smoothstep(0.35, 0., f));
+  float aRaw = clamp((amp - uFloor) / max(0.01, 1. - uFloor), 0., 1.);
+  // événements : ce qui sort du bruit de fond (mesuré sur le mélange), porté là où ça sonne
+  float evDir = clamp(amp / (mean + 0.02), 0., 1.5);
+  float ev = clamp((B.a * mix(1., evDir, uSpatial) - uEvFloor) / max(0.01, 1. - uEvFloor), 0., 1.);
+  float a = mix(aRaw, ev, uEvents);
+  a = clamp(pow(a, uContrast) * uGain, 0., 1.5);
+  float flux = B.b * step(0.001, a) * (1. - age);    // les éclats n'ont lieu qu'au présent
+
+  // apparition : plus le son est fort, plus il y a de particules allumées ; le passé pâlit
+  float th = aRand2.x;
+  float vis = smoothstep(th, th + 0.06, a * uDensity);
+  float dust = step(th, uDust) * 0.35;
+  float alpha = max(vis, dust) * pow(1. - age, 1.5);
+  if (alpha < 0.002) { gl_Position = vec4(2., 2., 2., 1.); gl_PointSize = 0.; return; }
+
+  float jit = aRand.z - 0.5;
+  // Hybride : chaque particule tire au sort, une fois pour toutes, dôme ou sol
+  float shape = uShape;
+  if (uShape > 2.5) {
+    float h = fract(sin(dot(aRand.xy, vec2(12.9898, 78.233))) * 43758.5453);
+    shape = h < 0.35 ? 0. : 2.;
+  }
+  float away = 1. + age * uMemory * 0.6;            // la mémoire s'éloigne : une onde qui part vers l'extérieur
+  vec3 dir = vec3(sin(az), 0., -cos(az));
+  float close = 1. - 0.6 * uRelief * min(a, 1.);    // le son fort se rapproche
+  vec3 p;
+  if (shape < 0.5) {
+    // Dôme : la direction autour de soi, la hauteur suit la fréquence (graves à l'horizon, aigus au zénith)
+    float el = mix(-0.15, 1.35, f);
+    float r = uRadius * close * away + jit * uThick * uRadius;
+    p = vec3(dir.x * cos(el), sin(el), dir.z * cos(el)) * r;
+  } else if (shape < 1.5) {
+    // Mur : un cylindre autour de soi, graves en bas, aigus en haut
+    float r = uRadius * close * away + jit * uThick * uRadius;
+    p = dir * r + vec3(0., mix(-0.8, 1.6, f) * uRadius, 0.);
+  } else {
+    // Sol : graves près de soi, aigus au loin ; le relief suit le volume
+    float r = uRadius * (0.15 + 1.6 * f) * away;
+    p = dir * r + vec3(0., -0.6 * uRadius + a * uRelief * uRadius * 0.9 + jit * uThick * uRadius * 0.25, 0.);
+  }
+
+  // dérive organique : un champ de bruit qui respire
+  vec3 q = p * uNoiseScale + vec3(0., 0., uFlowT);
+  vec3 nz = vec3(snoise(q), snoise(q + vec3(31.4, 7.1, 2.7)), snoise(q + vec3(-11.3, 19.9, 5.3)));
+  p += nz * uNoise * uRadius * (0.35 + 0.65 * min(a, 1.));
+
+  // éclats : ce qui surgit dans le son est projeté vers l'extérieur
+  vec3 outw = shape > 1.5 ? vec3(0., 1., 0.) : normalize(p + vec3(1e-4));
+  p += outw * flux * uBurst * uRadius * (0.3 + aRand2.y) * 0.6;
+
+  vec4 mv = modelViewMatrix * vec4(p, 1.);
+  gl_Position = projectionMatrix * mv;
+  float dist = max(-mv.z, 0.05);
+  float sz = uSize * (0.5 + aRand2.y) * (0.7 + 0.8 * min(a, 1.) + flux * uBurst * 0.6) * (1. + ev * uHighlight * 0.5);
+  gl_PointSize = min(96., sz * uScale / dist);
+  alpha *= smoothstep(0.05, 0.6, dist);              // pas de grosse tache collée à l'objectif
+
+  vA = min(a, 1.); vFreq = f; vAlpha = alpha; vFlux = flux; vEv = ev;
+  vFog = 1. - exp(-pow(dist * uFog, 1.6));
+}`;
+
+const fragmentShader = /* glsl */`
+uniform vec3 uC1, uC2, uC3, uFogColor, uCEv;
+uniform float uSoft, uBright, uHighlight;
+varying float vA, vFreq, vAlpha, vFog, vFlux, vEv;
+void main(){
+  float d = length(gl_PointCoord - 0.5) * 2.;
+  if (d > 1.) discard;
+  float m = pow(1. - d, uSoft);
+  float k = vFreq;
+  vec3 col = k < 0.5 ? mix(uC1, uC2, k * 2.) : mix(uC2, uC3, k * 2. - 1.);
+  col = mix(col, uC3, vFlux * 0.5);
+  col *= uBright * (0.45 + 0.9 * vA);
+  // événement : la couleur d'accent prend le dessus, plus lumineuse
+  float h = clamp(vEv * uHighlight, 0., 1.);
+  col = mix(col, uCEv * uBright * (0.7 + 0.6 * h), h);
+  col = mix(col, uFogColor, vFog);
+  gl_FragColor = vec4(col, m * vAlpha);
+}`;
+
+const uniforms = {
+  uSpecA: { value: null }, uSpecB: { value: null }, uK: { value: 1 }, uBands: { value: BANDS }, uFrames: { value: 1 }, uFps: { value: 1 }, uDur: { value: 0 },
+  uTime: { value: 0 }, uMemory: { value: 0.6 }, uShape: { value: 0 },
+  uRadius: { value: 3 }, uRelief: { value: 0.5 }, uThick: { value: FIXED.thick },
+  uFloor: { value: 0.4 }, uGain: { value: 1.5 }, uContrast: { value: FIXED.contrast }, uSpatial: { value: 1 },
+  uDensity: { value: FIXED.density }, uDust: { value: FIXED.dust },
+  uSize: { value: 0.02 }, uScale: { value: 500 }, uNoise: { value: 0.3 }, uNoiseScale: { value: FIXED.noiseScale }, uFlowT: { value: 0 }, uBurst: { value: 1 },
+  uFog: { value: FIXED.fog }, uC1: { value: new THREE.Color() }, uC2: { value: new THREE.Color() }, uC3: { value: new THREE.Color() },
+  uFogColor: { value: new THREE.Color() }, uSoft: { value: FIXED.soft }, uBright: { value: FIXED.bright },
+  uEvents: { value: 0.7 }, uEvFloor: { value: 0.1 }, uHighlight: { value: 1 }, uCEv: { value: new THREE.Color() },
+  // haut-parleurs : direction (radians) et caisson de graves, 6 au plus
+  uFocus: { value: FIXED.focus }, uChans: { value: 1 }, uAz: { value: [0, 0, 0, 0, 0, 0] }, uLfe: { value: [0, 0, 0, 0, 0, 0] },
+};
+const material = new THREE.ShaderMaterial({
+  uniforms, vertexShader, fragmentShader,
+  transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending,
+});
+let points = null;
+function buildPoints(count) {
+  if (points) { scene.remove(points); points.geometry.dispose(); }
+  const g = new THREE.BufferGeometry();
+  const r4 = new Float32Array(count * 4), r2 = new Float32Array(count * 2);
+  for (let i = 0; i < count; i++) {
+    r4[i * 4] = Math.random(); r4[i * 4 + 1] = Math.random(); r4[i * 4 + 2] = Math.random(); r4[i * 4 + 3] = Math.random();
+    // seuil biaisé vers le bas : même un son faible allume quelques points
+    r2[i * 2] = Math.pow(Math.random(), 1.5); r2[i * 2 + 1] = Math.random();
+  }
+  g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(count * 3), 3));
+  g.setAttribute("aRand", new THREE.BufferAttribute(r4, 4));
+  g.setAttribute("aRand2", new THREE.BufferAttribute(r2, 2));
+  points = new THREE.Points(g, material);
+  points.frustumCulled = false;
+  scene.add(points);
+}
+
+// ── Réglages ──
+const SLIDERS = ["events", "sens", "radius", "relief", "memory", "wander", "count", "size", "noise", "burst",
+  "highlight", "bloom", "trails", "tags"];
+const S = {};
+let ink = "#ffffff";       // couleur des traits du calque de données (noir sur brouillard clair)
+function readState() {
+  for (const id of SLIDERS) S[id] = parseFloat($(id).value);
+  S.shape = parseFloat($("shapeSelect").value);
+  S.spatial = $("spatial").checked;
+  S.tracking = $("tracking").checked;
+  S.links = $("links").checked;
+  S.grid = $("grid").checked;
+  // un seul curseur de sensibilité règle le seuil du brut, le seuil des événements et le gain
+  S.floor = 0.62 - 0.45 * S.sens;
+  S.evFloor = Math.max(0, 0.3 - 0.4 * S.sens);
+  S.gain = 1 + 1.2 * S.sens;
+  const P = PALETTES[palette];
+  const U = uniforms;
+  U.uFloor.value = S.floor; U.uGain.value = S.gain; U.uSpatial.value = S.spatial ? 1 : 0;
+  U.uEvents.value = S.events; U.uEvFloor.value = S.evFloor; U.uHighlight.value = S.highlight;
+  U.uShape.value = S.shape; U.uRadius.value = S.radius; U.uRelief.value = S.relief;
+  U.uMemory.value = S.memory; U.uSize.value = S.size; U.uNoise.value = S.noise; U.uBurst.value = S.burst;
+  U.uC1.value.set(P.c[0]); U.uC2.value.set(P.c[1]); U.uC3.value.set(P.c[2]);
+  U.uFogColor.value.set(P.fog); U.uCEv.value.set(P.ev);
+  renderer.setClearColor(P.fog, 1);
+  material.blending = P.blend === "add" ? THREE.AdditiveBlending : THREE.NormalBlending;
+  ink = new THREE.Color(P.fog).getHSL({}).l > 0.5 ? "#000000" : "#ffffff";
+  bloomPass.strength = S.bloom;
+  trailPass.enabled = S.trails > 0;
+  trailPass.uniforms.damp.value = S.trails;
+  document.querySelectorAll(".palette").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.palette === palette)));
+  const hints = [
+    "A dome around you: each speaker in its direction, lows on the horizon, highs at the zenith. Loud sounds close in.",
+    "A wall around you: each speaker in its direction, lows at the bottom, highs at the top.",
+    "The ground around you: lows close by, highs far away; the ground rises with the volume.",
+    "Dome and ground together: 35 % of the particles form the dome, 65 % the ground, for the same total.",
+  ];
+  $("shapeSelect").closest(".row").title = hints[S.shape];   // l'explication passe en infobulle
+}
+
+// ── Taille de l'écran ──
+function updateScale() {
+  const h = renderer.getDrawingBufferSize(new THREE.Vector2()).y;
+  uniforms.uScale.value = h / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
+}
+function resize() {
+  const w = window.innerWidth, h = window.innerHeight;
+  renderer.setSize(w, h, false);
+  composer.setSize(w, h);
+  overlay.width = Math.round(w * PR); overlay.height = Math.round(h * PR);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  updateScale();
+}
+window.addEventListener("resize", resize);
+
+// ── Lecture : un élément <audio> ; l'horloge est lissée pour un travelling sans à-coups ──
+const audio = new Audio();
+audio.preload = "auto";
+let actx = null, streamDest = null;
+function ensureAudioGraph() {
+  if (actx) return;
+  actx = new AudioContext();
+  const src = actx.createMediaElementSource(audio);
+  streamDest = actx.createMediaStreamDestination();
+  src.connect(actx.destination);
+  src.connect(streamDest);     // pour l'enregistrement vidéo avec le son
+}
+let clock = 0, clockAt = performance.now();
+function now() {
+  if (audio.paused) return audio.currentTime;
+  const t = clock + (performance.now() - clockAt) / 1000;
+  if (Math.abs(t - audio.currentTime) > 0.12) { clock = audio.currentTime; clockAt = performance.now(); return clock; }
+  return t;
+}
+function syncClock() { clock = audio.currentTime; clockAt = performance.now(); }
+audio.addEventListener("play", syncClock);
+audio.addEventListener("seeked", syncClock);
+audio.addEventListener("play", () => $("playIcon").setAttribute("d", "M2 1h2.2v8H2zM5.8 1H8v8H5.8z"));
+audio.addEventListener("pause", () => $("playIcon").setAttribute("d", "M2 1l7 4-7 4z"));
+async function togglePlay() {
+  if (!audio.src) return;
+  ensureAudioGraph();
+  if (actx.state === "suspended") await actx.resume();
+  if (audio.paused) { if (audio.ended || audio.currentTime >= audio.duration) audio.currentTime = 0; await audio.play(); }
+  else audio.pause();
+}
+function seekTo(t) {
+  if (!audio.src || !isFinite(audio.duration)) return;
+  audio.currentTime = Math.min(Math.max(0, t), audio.duration - 0.01);
+  syncClock();
+}
+const fmt = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+const fmtMs = (t) => `${fmt(t)}.${String(Math.floor((t % 1) * 100)).padStart(2, "0")}`;
+
+// ── Chargement d'un son ──
+let objectUrl = null;
+async function loadSound(arrayBuffer, name, url) {
+  soundName = name;
+  if (objectUrl) URL.revokeObjectURL(objectUrl);
+  objectUrl = url ? null : URL.createObjectURL(new Blob([arrayBuffer]));
+  audio.src = url || objectUrl;
+  setStatus("Decoding the sound…");
+  const ctx = new OfflineAudioContext(2, 1, 44100);
+  audioBuffer = await ctx.decodeAudioData(arrayBuffer.slice(0));
+  await runAnalysis();
+}
+async function runAnalysis() {
+  if (!audioBuffer) return;
+  try {
+    const res = await analyse(audioBuffer, FIXED.N);
+    if (spec) { spec.texA.dispose(); spec.texB.dispose(); }
+    spec = res;
+    uniforms.uSpecA.value = spec.texA; uniforms.uSpecB.value = spec.texB;
+    const L = spec.channels.layout.ch;
+    for (let c = 0; c < 6; c++) {
+      uniforms.uAz.value[c] = L[c] && L[c][1] !== null ? L[c][1] * Math.PI / 180 : 0;
+      uniforms.uLfe.value[c] = L[c] && L[c][1] === null ? 1 : 0;
+    }
+    uniforms.uChans.value = Math.min(L.length, 6);
+    uniforms.uK.value = spec.K; uniforms.uFrames.value = spec.frames;
+    uniforms.uFps.value = spec.fps; uniforms.uDur.value = spec.duration;
+    drawStripBase();
+    drawChannelsBase();
+    $("durLabel").textContent = fmt(spec.duration);
+    $("soundInfo").textContent = `${soundName} · ${spec.channels.layout.name} · ${spec.peaks.length.toLocaleString("en")} anomalies`;
+    setStatus("");
+    // ?t=42 : ouvre la page à 42 s du son
+    const askedT = parseFloat(new URLSearchParams(location.search).get("t"));
+    if (askedT > 0 && audio.currentTime === 0) { audio.currentTime = askedT; syncClock(); }
+  } catch (err) {
+    setStatus(`Could not analyse this sound: ${err.message}`);
+  }
+}
+async function loadFile(file) {
+  if (!file) return;
+  if (audio && !audio.paused) audio.pause();
+  try { await loadSound(await file.arrayBuffer(), file.name); }
+  catch (err) { setStatus(`Could not read this file: ${err.message}`); }
+}
+// son de départ, rangé avec l'outil ; en local (file://) le navigateur refuse : on dépose le fichier
+async function loadDefault() {
+  const url = "audio/FILE8654_5.0.flac";   // version 5.0 (L R C Ls Rs), tirée une fois du stéréo d'origine
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(res.status);
+    await loadSound(await res.arrayBuffer(), "FILE8654_5.0.flac", url);
+  } catch {
+    setStatus("Drop a sound file on the image, or use Load sound.");
+  }
+}
+
+// ── Spectrogramme 2D (panneau de droite) ──
+const strip = $("strip"), sctx = strip.getContext("2d");
+let stripBase = null;
+// échelle de couleurs d'un spectrogramme : noir → violet → magenta → orange → jaune pâle
+const HEAT = [[0, 0, 4], [40, 11, 84], [101, 21, 110], [159, 42, 99], [212, 72, 66], [245, 125, 21], [250, 193, 39], [252, 255, 164]];
+const heat = (v) => {
+  const x = Math.min(1, Math.max(0, v)) * (HEAT.length - 1), i = Math.min(HEAT.length - 2, Math.floor(x)), t = x - i;
+  return HEAT[i].map((c, k) => c + (HEAT[i + 1][k] - c) * t);
+};
+// le spectrogramme 2D montre ce que voit la 3D : le brut et les événements, mélangés par « Events »
+function drawStripBase() {
+  if (!spec) return;
+  const W = strip.width, H = strip.height;
+  const img = sctx.createImageData(W, H);
+  const mixE = S.events, evF = S.evFloor;
+  for (let x = 0; x < W; x++) {
+    const f0 = Math.floor(x / W * spec.frames), f1 = Math.max(f0 + 1, Math.floor((x + 1) / W * spec.frames));
+    for (let y = 0; y < H; y++) {
+      const b = Math.floor((1 - (y + 0.5) / H) * BANDS);
+      let m = 0;
+      for (let f = f0; f < f1; f += Math.max(1, Math.floor((f1 - f0) / 6))) {
+        const i = f * BANDS + b;
+        const ev = Math.max(0, (spec.events[i] / 255 - evF) / (1 - evF));
+        m = Math.max(m, spec.mono[i] / 255 * (1 - mixE) + ev * mixE);
+      }
+      const [r, g, bl] = heat(m);
+      const o = (y * W + x) * 4;
+      img.data[o] = r; img.data[o + 1] = g; img.data[o + 2] = bl; img.data[o + 3] = 255;
+    }
+  }
+  stripBase = img;
+}
+let stripPending = false;
+function redrawStripSoon() {
+  if (stripPending) return;
+  stripPending = true;
+  requestAnimationFrame(() => { stripPending = false; drawStripBase(); });
+}
+function drawStrip(t) {
+  if (!stripBase || !spec) return;
+  sctx.putImageData(stripBase, 0, 0);
+  const x = t / spec.duration * strip.width;
+  const back = S.memory / spec.duration * strip.width;   // la mémoire : les secondes qui s'éloignent encore
+  sctx.fillStyle = "rgba(228,251,2,0.18)";
+  sctx.fillRect(x - back, 0, back, strip.height);
+  sctx.fillStyle = "#e4fb02";
+  sctx.fillRect(x - 1, 0, 2, strip.height);
+}
+strip.addEventListener("click", (e) => {
+  if (!spec) return;
+  const r = strip.getBoundingClientRect();
+  seekTo((e.clientX - r.left) / r.width * spec.duration);
+});
+
+// ── Onglet Channels : un spectrogramme par canal, empilés, et un radar vu de dessus ──
+const chanView = $("chanView"), cvctx = chanView.getContext("2d");
+const radar = $("radar"), rctx = radar.getContext("2d");
+let chanBase = null;
+// les canaux dans l'ordre de l'espace, de gauche à droite en passant par l'arrière : Ls, L, C, R, Rs
+const chanOrder = () => {
+  const L = spec.channels.layout.ch;
+  return L.map((c, i) => i).filter((i) => L[i][1] !== null)
+    .sort((a, b) => { const k = (az) => (az + 360) % 360 > 180 ? (az + 360) % 360 - 360 : az; return k(L[a][1]) - k(L[b][1]); })
+    .concat(L.map((c, i) => i).filter((i) => L[i][1] === null));
+};
+function drawChannelsBase() {
+  const ch = spec.channels, order = chanOrder(), C = order.length;
+  const W = chanView.width, lane = Math.floor(chanView.height / C), H = lane * C;
+  const img = cvctx.createImageData(W, chanView.height);
+  if (!chanView.hidden) order.forEach((c, row) => {
+    const q = ch.chDb[c];
+    for (let x = 0; x < W; x++) {
+      const f0 = Math.floor(x / W * spec.frames), f1 = Math.max(f0 + 1, Math.floor((x + 1) / W * spec.frames));
+      for (let y = 0; y < lane - 2; y++) {
+        const b = Math.floor((1 - (y + 0.5) / (lane - 2)) * BANDS);
+        let m = 0;
+        for (let f = f0; f < f1; f += Math.max(1, Math.floor((f1 - f0) / 6))) m = Math.max(m, q[f * BANDS + b]);
+        // contraste : le fond de bruit reste sombre, les cris ressortent
+        const v = Math.max(0, ((m / 2 - 120 - ch.bottom) / ch.range - 0.3) / 0.7);
+        const [r, g, bl] = heat(Math.pow(v, 1.6));
+        const o = ((row * lane + y) * W + x) * 4;
+        img.data[o] = r; img.data[o + 1] = g; img.data[o + 2] = bl; img.data[o + 3] = 255;
+      }
+    }
+  });
+  chanBase = { img, lane, order, H };
+  const L = ch.layout.ch;
+  $("chanInfo").textContent = `${ch.layout.name} · ${order.map((c) => L[c][0]).join(" ")} · ${spec.peaks.length} events located`;
+}
+function drawChannels(t) {
+  if (!chanBase || !spec) return;
+  const { img, lane, order } = chanBase, ch = spec.channels, L = ch.layout.ch;
+  // spectrogrammes empilés, nom de chaque canal, tête de lecture (s'ils sont affichés)
+  if (!chanView.hidden) {
+  cvctx.putImageData(img, 0, 0);
+  cvctx.font = `20px "Replica Mono", monospace`;
+  cvctx.textBaseline = "top";
+  order.forEach((c, row) => {
+    cvctx.fillStyle = "rgba(0,0,0,0.55)";
+    cvctx.fillRect(4, row * lane + 4, cvctx.measureText(L[c][0]).width + 10, 24);
+    cvctx.fillStyle = "#fff";
+    cvctx.fillText(L[c][0], 9, row * lane + 7);
+  });
+  const x = t / spec.duration * chanView.width;
+  cvctx.fillStyle = "#e4fb02";
+  cvctx.fillRect(x - 1, 0, 2, chanView.height);
+  }
+
+  // radar : vu de dessus, l'avant en haut ; un point par haut-parleur, grossi par son énergie
+  const W = radar.width, cx = W / 2, cy = W / 2, R = W * 0.36;
+  rctx.clearRect(0, 0, W, W);
+  rctx.strokeStyle = "rgba(255,255,255,0.25)"; rctx.lineWidth = 1.5;
+  rctx.beginPath(); rctx.arc(cx, cy, R, 0, Math.PI * 2); rctx.stroke();
+  rctx.beginPath(); rctx.arc(cx, cy, R * 0.5, 0, Math.PI * 2); rctx.stroke();
+  rctx.beginPath(); rctx.moveTo(cx, cy - R - 8); rctx.lineTo(cx, cy - R + 8); rctx.stroke();   // repère : l'avant
+  const f = Math.min(spec.frames - 1, Math.max(0, Math.round(t * spec.fps)));
+  let vx = 0, vy = 0, sum = 0, maxE = 1e-6;
+  L.forEach(([, az], c) => { if (az !== null) maxE = Math.max(maxE, ch.energy[f * ch.C + c]); });
+  rctx.font = `22px "Replica Mono", monospace`;
+  rctx.textAlign = "center"; rctx.textBaseline = "middle";
+  L.forEach(([name, az], c) => {
+    if (az === null) return;
+    const e = ch.energy[f * ch.C + c];
+    const a = az * Math.PI / 180, px = cx + Math.sin(a) * R, py = cy - Math.cos(a) * R;
+    vx += e * Math.sin(a); vy += e * Math.cos(a); sum += e;
+    // taille relative au canal le plus fort de l'instant : on voit d'où vient le son, pas son volume
+    const rel = Math.pow(e / maxE, 3);
+    rctx.fillStyle = `rgba(255,255,255,${0.3 + 0.7 * rel})`;
+    rctx.beginPath(); rctx.arc(px, py, 3 + 13 * rel, 0, Math.PI * 2); rctx.fill();
+    rctx.fillStyle = "rgba(255,255,255,0.8)";
+    rctx.fillText(name, cx + Math.sin(a) * (R + 36), cy - Math.cos(a) * (R + 36));
+  });
+  // direction d'ensemble : la somme des haut-parleurs pondérés par leur énergie
+  if (sum > 0) {
+    const len = Math.hypot(vx, vy) / sum;
+    const a = Math.atan2(vx, vy);
+    rctx.strokeStyle = "#e4fb02"; rctx.lineWidth = 3;
+    rctx.beginPath(); rctx.moveTo(cx, cy); rctx.lineTo(cx + Math.sin(a) * R * len * 1.6, cy - Math.cos(a) * R * len * 1.6); rctx.stroke();
+  }
+  // événements autour de la tête de lecture (±0,6 s) : un trait vers leur direction
+  const from = firstAfter(spec.peaks, t - 0.6), to = firstAfter(spec.peaks, t + 0.6);
+  for (let j = from; j < to; j++) {
+    const pk = spec.peaks[j], a = pk.az * Math.PI / 180, k = 1 - Math.abs(pk.t - t) / 0.6;
+    rctx.strokeStyle = `rgba(255,255,255,${0.9 * k})`; rctx.lineWidth = 2;
+    rctx.beginPath();
+    rctx.moveTo(cx + Math.sin(a) * R * 0.55, cy - Math.cos(a) * R * 0.55);
+    rctx.lineTo(cx + Math.sin(a) * R * 0.95, cy - Math.cos(a) * R * 0.95);
+    rctx.stroke();
+  }
+}
+chanView.addEventListener("click", (e) => {
+  if (!spec) return;
+  const r = chanView.getBoundingClientRect();
+  seekTo((e.clientX - r.left) / r.width * spec.duration);
+});
+
+// ── Calque de données : suivi des événements, traits techniques ──
+// position 3D d'une direction (degrés) et d'une fréquence, comme dans le shader (sans la dérive organique)
+function worldOf(azDeg, f01, a) {
+  const R = S.radius, az = azDeg * Math.PI / 180, dx = Math.sin(az), dz = -Math.cos(az);
+  const close = 1 - 0.6 * S.relief * a;
+  if (S.shape === 2) {
+    const r = R * (0.15 + 1.6 * f01);
+    return new THREE.Vector3(dx * r, -0.6 * R + a * S.relief * R * 0.9, dz * r);
+  }
+  if (S.shape === 1) return new THREE.Vector3(dx * R * close, (-0.8 + 2.4 * f01) * R, dz * R * close);
+  const el = -0.15 + 1.5 * f01, r = R * close;      // dôme (l'hybride est repéré sur son dôme)
+  return new THREE.Vector3(dx * Math.cos(el) * r, Math.sin(el) * r, dz * Math.cos(el) * r);
+}
+// écran : coordonnées en pixels du calque, ou null si derrière la caméra
+const toScreen = (v) => {
+  const p = v.clone().project(camera);
+  if (p.z > 1 || p.z < -1) return null;
+  return { x: (p.x + 1) / 2 * overlay.width, y: (1 - p.y) / 2 * overlay.height };
+};
+const firstAfter = (arr, t) => { let lo = 0, hi = arr.length; while (lo < hi) { const m = (lo + hi) >> 1; if (arr[m].t < t) lo = m + 1; else hi = m; } return lo; };
+const fmtHz = (hz) => hz >= 1000 ? `${(hz / 1000).toFixed(hz >= 10000 ? 1 : 2)} kHz` : `${Math.round(hz)} Hz`;
+
+// verre dépoli sur le calque : on recopie la zone du rendu derrière, floutée, puis un voile sombre
+// (le calque est un canvas à part : backdrop-filter n'y existe pas, on le fabrique)
+function glass(c, x, y, w, h, rad) {
+  const u = PR, m = 10 * u;
+  c.save();
+  c.beginPath(); c.roundRect(x, y, w, h, rad); c.clip();
+  c.filter = `blur(${7 * u}px)`;
+  const sx = Math.max(0, x - m), sy = Math.max(0, y - m);
+  const sw = Math.min(canvas.width - sx, w + 2 * m), sh = Math.min(canvas.height - sy, h + 2 * m);
+  if (sw > 0 && sh > 0) c.drawImage(canvas, sx, sy, sw, sh, sx, sy, sw, sh);
+  c.filter = "none";
+  c.fillStyle = "rgba(255,255,255,0.16)";           // voile clair : du verre dépoli sur le noir, sans contour
+  c.fillRect(x, y, w, h);
+  c.restore();
+}
+
+function drawData(t) {
+  const c = octx, W = overlay.width, H = overlay.height, u = PR;
+  c.clearRect(0, 0, W, H);
+  if (!spec || (!S.tracking && !S.grid)) return;
+  // traits fins en blanc, texte en Replica Mono
+  c.lineWidth = 1.2 * u;
+  c.font = `${11 * u}px "Replica Mono", monospace`;
+  c.textBaseline = "middle";
+  const white = (a) => `rgba(255,255,255,${a})`;
+
+  // ── Grille : graduations de fréquence sur la paroi, secondes au sol, réticule, lecture ──
+  if (S.grid) {
+    c.strokeStyle = white(0.6); c.fillStyle = white(0.85);
+    // réticule au centre
+    const cx = W / 2, cy = H / 2, g = 5 * u, l = 8 * u;
+    c.beginPath();
+    c.moveTo(cx - g - l, cy); c.lineTo(cx - g, cy); c.moveTo(cx + g, cy); c.lineTo(cx + g + l, cy);
+    c.moveTo(cx, cy - g - l); c.lineTo(cx, cy - g); c.moveTo(cx, cy + g); c.lineTo(cx, cy + g + l);
+    c.stroke();
+    // fréquences : une graduation par décade, droit devant
+    c.textAlign = "left";
+    for (const hz of [100, 1000, 10000]) {
+      const p = toScreen(worldOf(0, Math.log(hz / FMIN) / Math.log(FMAX / FMIN), 0));
+      if (!p) continue;
+      c.beginPath(); c.moveTo(p.x - 3 * u, p.y); c.lineTo(p.x + 3 * u, p.y); c.stroke();
+      c.fillText(fmtHz(hz), p.x + 7 * u, p.y);
+    }
+    // haut-parleurs : leur nom, dans leur direction, à l'horizon
+    c.textAlign = "center";
+    for (const [name, az] of spec.channels.layout.ch) {
+      if (az === null) continue;
+      const p = toScreen(worldOf(az, 0.08, 0));
+      if (p) c.fillText(name, p.x, p.y);
+    }
+    // lecture en haut, au centre
+    c.fillText(fmtMs(t), W / 2, 18 * u);
+  }
+
+  if (!S.tracking) return;
+  // ── Suivi : les anomalies qui sonnent en ce moment ; elles restent un instant après, selon « Memory » ──
+  const keep = 0.15 + S.memory * 0.5;
+  const from = firstAfter(spec.peaks, t - 5 - keep), to = firstAfter(spec.peaks, t + 0.1);
+  const seen = [];
+  for (let j = from; j < to; j++) {
+    const pk = spec.peaks[j];
+    if (pk.t1 < t - keep || pk.t0 > t + 0.1) continue;
+    const az = S.spatial ? pk.az : 0;
+    const world = worldOf(az, pk.f01, 0.8);
+    const p = toScreen(world);
+    if (!p || p.x < -40 || p.x > W + 40 || p.y < -40 || p.y > H + 40) continue;
+    const dist = camera.position.distanceTo(world);
+    // pleine tant qu'elle sonne, puis s'efface
+    const fade = pk.t1 >= t ? 1 : Math.max(0, 1 - (t - pk.t1) / keep);
+    if (fade <= 0) continue;
+    // cadre : sa bande de fréquences, avec un peu de largeur de part et d'autre de sa direction
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const da of [-6, 0, 6]) {
+      for (const ff of [pk.lo, (pk.lo + pk.hi) / 2, pk.hi]) {
+        const q = toScreen(worldOf(az + da, ff, 0.8));
+        if (!q) continue;
+        x0 = Math.min(x0, q.x); y0 = Math.min(y0, q.y); x1 = Math.max(x1, q.x); y1 = Math.max(y1, q.y);
+      }
+    }
+    if (!isFinite(x0)) { x0 = x1 = p.x; y0 = y1 = p.y; }
+    // marge autour de la zone, taille minimale, et pas plus qu'une moitié d'écran
+    const pad = 6 * u, minS = 10 * u;
+    x0 -= pad; y0 -= pad; x1 += pad; y1 += pad;
+    if (x1 - x0 < minS) { const m = (x0 + x1) / 2; x0 = m - minS / 2; x1 = m + minS / 2; }
+    if (y1 - y0 < minS) { const m = (y0 + y1) / 2; y0 = m - minS / 2; y1 = m + minS / 2; }
+    x0 = Math.max(x0, p.x - W * 0.25); x1 = Math.min(x1, p.x + W * 0.25);
+    y0 = Math.max(y0, p.y - H * 0.25); y1 = Math.min(y1, p.y + H * 0.25);
+    seen.push({ pk, p, dist, fade, box: { x0, y0, x1, y1 }, score: pk.v * fade });
+  }
+  // les plus forts, un peu favorisés quand ils sont proches
+  seen.sort((a, b) => b.score - a.score);
+  const shown = seen.slice(0, S.tags).sort((a, b) => a.pk.t - b.pk.t);
+
+  // liens : les centres des événements reliés dans l'ordre du temps, en pointillés
+  if (S.links && shown.length > 1) {
+    c.setLineDash([2 * u, 4 * u]);
+    c.strokeStyle = white(0.6);
+    c.beginPath();
+    shown.forEach((s, j) => {
+      const mx = (s.box.x0 + s.box.x1) / 2, my = (s.box.y0 + s.box.y1) / 2;
+      if (j) c.lineTo(mx, my); else c.moveTo(mx, my);
+    });
+    c.stroke();
+    c.setLineDash([]);
+  }
+
+  // les plus proches d'abord : ils prennent la meilleure place pour leur étiquette
+  const placed = [];
+  const overlaps = (x, y, w, h) => placed.some((q) => x < q.x + q.w && x + w > q.x && y < q.y + q.h && y + h > q.y);
+  for (const s of [...shown].sort((a, b) => a.dist - b.dist)) {
+    const { pk, fade, box } = s;
+    const bw0 = box.x1 - box.x0, bh0 = box.y1 - box.y0;
+    const e = Math.max(3 * u, Math.min(10 * u, bw0 * 0.25, bh0 * 0.25));
+    c.globalAlpha = fade;
+    // cadre de visée : quatre coins autour de toute la zone
+    c.strokeStyle = white(1);
+    c.beginPath();
+    for (const [cx, cy, sx, sy] of [[box.x0, box.y0, 1, 1], [box.x1, box.y0, -1, 1], [box.x1, box.y1, -1, -1], [box.x0, box.y1, 1, -1]]) {
+      c.moveTo(cx, cy + sy * e); c.lineTo(cx, cy); c.lineTo(cx + sx * e, cy);
+    }
+    c.stroke();
+    // étiquette en verre : identifiant, fréquence, niveau au-dessus du fond
+    // numéro, fréquence du pic, niveau au-dessus du fond, durée de l'anomalie ; avec plus de deux canaux, sa direction
+    const azTxt = spec.channels.C > 2 ? `  ${pk.az > 0 ? "+" : ""}${pk.az}°` : "";
+    const text = `${String(pk.id).padStart(4, "0")}  ${fmtHz(pk.hz)}  +${Math.round(pk.dB)}dB  ${(pk.t1 - pk.t0).toFixed(1)}s${azTxt}`;
+    const padX = 7 * u, tw = c.measureText(text).width, bw = tw + 2 * padX, bh = 18 * u, gap = 4 * u;
+    // place libre : du côté extérieur d'abord, en montant puis en descendant ; sinon l'autre côté ; sinon rien
+    let spot = null;
+    const out = (box.x0 + box.x1) / 2 < W / 2 ? -1 : 1;
+    for (const dir of [out, -out]) {
+      for (const n of [0, -1, 1, -2, 2]) {
+        const ex = dir > 0 ? box.x1 : box.x0;
+        const lx = ex + dir * 12 * u, ly = box.y0 - 6 * u + n * (bh + gap);
+        let bx = dir > 0 ? lx : lx - bw;
+        bx = Math.max(8 * u, Math.min(W - bw - 8 * u, bx));
+        const by = Math.max(8 * u, Math.min(H - bh - 8 * u, ly - bh / 2));
+        if (!overlaps(bx, by, bw, bh)) { spot = { ex, bx, by, ax: dir > 0 ? bx : bx + bw }; break; }
+      }
+      if (spot) break;
+    }
+    if (!spot) continue;
+    placed.push({ x: spot.bx - gap, y: spot.by - gap, w: bw + 2 * gap, h: bh + 2 * gap });
+    const ly = spot.by + bh / 2;
+    // trait de rappel, du coin haut du cadre à l'étiquette
+    c.strokeStyle = white(0.85);
+    c.beginPath(); c.moveTo(spot.ex, box.y0); c.lineTo(spot.ax, ly); c.stroke();
+    glass(c, spot.bx, spot.by, bw, bh, 6 * u);
+    c.fillStyle = white(0.92);
+    c.textAlign = "left";
+    c.fillText(text, spot.bx + padX, ly + 0.5 * u);
+  }
+  c.globalAlpha = 1;
+}
+
+// ── Regard : glisser sur l'image ──
+let yaw = 0, pitch = 0, drag = null;
+canvas.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, y: e.clientY, yaw, pitch }; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener("pointermove", (e) => {
+  if (!drag) return;
+  yaw = drag.yaw - (e.clientX - drag.x) * 0.004;
+  pitch = Math.max(-1.4, Math.min(1.4, drag.pitch - (e.clientY - drag.y) * 0.004));
+});
+canvas.addEventListener("pointerup", () => { drag = null; });
+canvas.addEventListener("dblclick", () => { yaw = 0; pitch = 0; });
+
+// ── Composition pour les exports : le rendu, puis le calque de données ──
+const comp = document.createElement("canvas"), cctx = comp.getContext("2d");
+function composite() {
+  comp.width = canvas.width; comp.height = canvas.height;
+  cctx.drawImage(canvas, 0, 0);
+  cctx.drawImage(overlay, 0, 0, comp.width, comp.height);
+}
+
+// ── Boucle ──
+let lastFrame = performance.now(), flowT = 0, seeking = false, recorder = null;
+function frame(nowMs) {
+  const dt = Math.min(0.1, (nowMs - lastFrame) / 1000); lastFrame = nowMs;
+  const t = now();
+  flowT += dt * S.noise * 0.9;                      // la matière respire d'autant plus qu'elle est organique
+  uniforms.uTime.value = t;
+  uniforms.uFlowT.value = flowT;
+  // on reste au centre : seule la musique avance ; la tête bouge à peine, comme un insecte en vol stationnaire
+  const wz = nowMs / 1000;
+  const w = S.wander * S.radius * 0.15;
+  camera.position.set(
+    w * (Math.sin(wz * 0.31) + 0.5 * Math.sin(wz * 0.73 + 1.3)),
+    w * 0.7 * (Math.sin(wz * 0.23 + 2.1) + 0.5 * Math.sin(wz * 0.61)),
+    w * 0.5 * Math.sin(wz * 0.19 + 0.4));
+  const ly = yaw + S.wander * 0.25 * Math.sin(wz * 0.17 + 0.7);
+  const lp = pitch + S.wander * 0.15 * Math.sin(wz * 0.21 + 2.3);
+  const dir = new THREE.Vector3(-Math.sin(ly) * Math.cos(lp), Math.sin(lp), -Math.cos(ly) * Math.cos(lp));
+  camera.up.set(Math.sin(S.wander * 0.12 * Math.sin(wz * 0.13)), 1, 0).normalize();
+  camera.lookAt(camera.position.clone().add(dir));
+  camera.updateMatrixWorld();
+  composer.render(dt);
+  drawData(t);
+  if (recorder) composite();
+  if (spec) {
+    drawStrip(t);
+    if (!$("chanSection").classList.contains("collapsed")) drawChannels(t);   // seulement onglet ouvert
+    $("timeLabel").textContent = fmt(t);
+    if (!seeking) $("seek").value = t / spec.duration;
+  }
+  requestAnimationFrame(frame);
+}
+
+// ── Exports ──
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url; link.download = filename;
+  document.body.appendChild(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+const baseName = () => `spectral-${(soundName || "sound").replace(/\.[^.]+$/, "")}-${fmt(now()).replace(":", "m")}s`;
+function exportPng() {
+  composer.render(0);
+  drawData(now());
+  composite();
+  comp.toBlob((blob) => downloadBlob(blob, `${baseName()}.png`), "image/png");
+}
+async function toggleRecord() {
+  if (recorder) { recorder.stop(); return; }
+  if (!audio.src) return;
+  ensureAudioGraph();
+  composite();
+  const stream = comp.captureStream(60);
+  for (const tr of streamDest.stream.getAudioTracks()) stream.addTrack(tr);
+  const type = ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"].find((t) => MediaRecorder.isTypeSupported(t));
+  const chunks = [];
+  const name = baseName();
+  recorder = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 40_000_000 });
+  recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  recorder.onstop = () => {
+    downloadBlob(new Blob(chunks, { type: "video/webm" }), `${name}.webm`);
+    recorder = null;
+    $("recordBtn").classList.remove("recording");
+    $("recordBtn").textContent = "Record";
+  };
+  recorder.start(1000);
+  $("recordBtn").classList.add("recording");
+  $("recordBtn").textContent = "Stop";
+  if (audio.paused) await togglePlay();
+}
+audio.addEventListener("ended", () => { if (recorder) recorder.stop(); });
+
+// ── Événements ──
+$("panel").addEventListener("input", (e) => {
+  if (e.target.id === "count") return;
+  readState();
+  if (e.target.id === "events" || e.target.id === "sens") redrawStripSoon();
+});
+$("count").addEventListener("change", () => buildPoints(Math.round(parseFloat($("count").value) * 1000)));
+document.querySelectorAll(".palette").forEach((btn) => btn.addEventListener("click", () => {
+  palette = btn.dataset.palette;
+  readState();
+}));
+$("playBtn").addEventListener("click", togglePlay);
+$("rewindBtn").addEventListener("click", () => seekTo(0));
+$("seek").addEventListener("input", () => { seeking = true; if (spec) seekTo(parseFloat($("seek").value) * spec.duration); });
+$("seek").addEventListener("change", () => { seeking = false; });
+$("loadBtn").addEventListener("click", () => $("fileInput").click());
+$("fileInput").addEventListener("change", () => loadFile($("fileInput").files[0]));
+$("exportBtn").addEventListener("click", exportPng);
+$("recordBtn").addEventListener("click", toggleRecord);
+$("privacyBtn").addEventListener("click", () => $("privacyDialog").showModal());
+// tout replier / tout déplier ; le bouton montre ce qu'un clic fera
+const sections = () => Array.from(document.querySelectorAll("#panel .section"));
+function paintFold() {
+  const allClosed = sections().every((s) => s.classList.contains("collapsed"));
+  $("foldBtn").textContent = allClosed ? "+" : "–";
+}
+$("foldBtn").addEventListener("click", () => {
+  const close = !sections().every((s) => s.classList.contains("collapsed"));
+  for (const s of sections()) {
+    s.classList.toggle("collapsed", close);
+    s.querySelector(":scope > h2")?.setAttribute("aria-expanded", String(!close));
+  }
+  paintFold();
+});
+document.querySelectorAll("#panel .section > h2").forEach((h) => h.addEventListener("click", () => requestAnimationFrame(paintFold)));
+paintFold();
+
+// déposer un son sur l'image
+window.addEventListener("dragover", (e) => { e.preventDefault(); document.body.classList.add("dragging"); });
+window.addEventListener("dragleave", (e) => { if (!e.relatedTarget) document.body.classList.remove("dragging"); });
+window.addEventListener("drop", (e) => {
+  e.preventDefault();
+  document.body.classList.remove("dragging");
+  const file = Array.from(e.dataTransfer.files).find((f) => f.type.startsWith("audio/") || /\.(wav|aiff?|flac|mp3|ogg|m4a)$/i.test(f.name));
+  loadFile(file);
+});
+
+// clavier
+document.addEventListener("keydown", (e) => {
+  if (e.target.matches("input[type=text], textarea")) return;
+  if (e.code === "Space") { e.preventDefault(); togglePlay(); }
+  else if (e.key === "h" || e.key === "H") document.body.classList.toggle("panel-hidden");
+  else if (e.key === "ArrowRight") seekTo(now() + 5);
+  else if (e.key === "ArrowLeft") seekTo(now() - 5);
+  else if (e.key === "Home") seekTo(0);
+  else if (e.key === "p" || e.key === "P") exportPng();
+  else if (e.key === "r" || e.key === "R") toggleRecord();
+});
+
+// Réinitialiser : toutes les valeurs de la page au chargement
+// (le lecteur n'est pas un réglage : la position et le fichier choisi restent tels quels)
+const initial = Array.from(document.querySelectorAll("#panel .section:not(#playSection) :is(input, select)")).map((el) => [el, el.type === "checkbox" ? el.checked : el.value]);
+$("resetBtn").addEventListener("click", () => {
+  const prevCount = $("count").value;
+  for (const [el, v] of initial) { if (el.type === "checkbox") el.checked = v; else el.value = v; }
+  yaw = pitch = 0;
+  palette = "night";
+  readState();
+  redrawStripSoon();
+  if ($("count").value !== prevCount) buildPoints(Math.round(parseFloat($("count").value) * 1000));
+});
+
+// ?grid=1 : ouvre avec la grille technique
+if (new URLSearchParams(location.search).get("grid") === "1") $("grid").checked = true;
+resize();
+readState();
+buildPoints(Math.round(S.count * 1000));
+requestAnimationFrame(frame);
+loadDefault();
+</script>
+</body>
+</html>

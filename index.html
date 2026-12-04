@@ -55,13 +55,18 @@
   }
   a:hover, a:focus-visible { background: rgba(255, 255, 255, 0.08); outline: none; }
   .date { opacity: 0.5; }
+  /* description : sous le nom, sur toute la largeur restante */
+  .desc { grid-column: 2 / -1; margin-top: -6px; opacity: 0.5; }
 </style>
 </head>
 <body>
 <main>
   <h1>Versions</h1>
   <ol>
-    <li><a href="tools_spectre_000/"><span>V1</span><span>Spectral travel</span><span class="date">27.11.2026 →</span></a></li>
+    <li><a href="tools_spectre_000/"><span>V1</span><span>Spectral travel</span><span class="date">27.11.2026 →</span><span class="desc">Travelling inside the 3D spectrogram of a sound</span></a></li>
+    <li><a href="tools_gausian_000/"><span>V2</span><span>Gaussian splats</span><span class="date">03.12.2026 →</span><span class="desc">Gaussian splat experiments in JS</span></a></li>
+    <li><a href="tools_spectre_001/"><span>V3</span><span>Spectral travel 001</span><span class="date">03.12.2026 →</span><span class="desc">Standing still inside the spatialised spectrum of the moment</span></a></li>
+    <li><a href="tools_gausian_001/"><span>V4</span><span>Gaussian splats 001</span><span class="date">03.12.2026 →</span><span class="desc">The jungle seen through its sound</span></a></li>
   </ol>
 </main>
 </body>
