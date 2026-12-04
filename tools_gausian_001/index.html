@@ -754,7 +754,7 @@ async function loadSound(arrayBuffer, name, url) {
   spec = await analyse(audioBuffer, 2048);
   $("durLabel").textContent = fmt(spec.duration);
   $("soundInfo").textContent = `${name} · ${spec.layout.name} · ${spec.peaks.length.toLocaleString("en")} sounds located`;
-  setStatus(cloud ? "" : "Loading the forest…");
+  if (!forestFailed) setStatus(cloud ? "" : "Loading the forest…");   // ne pas cacher une erreur de la forêt
   autoStart();
 }
 // le son part tout seul dès que le son et la forêt sont prêts ; si le navigateur refuse la lecture
@@ -868,16 +868,22 @@ function buildPoints(c) {
 async function fetchWithProgress(url) {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`${res.status}`);
+  // la taille annoncée n'est qu'une indication : le serveur peut envoyer le fichier compressé
+  // (GitHub Pages le fait), et elle ne correspond plus aux octets reçus ; on garde donc les morceaux tels quels
   const total = parseInt(res.headers.get("content-length")) || 0;
-  if (!total || !res.body) return res.arrayBuffer();
-  const out = new Uint8Array(total), reader = res.body.getReader();
+  if (!res.body) return res.arrayBuffer();
+  const chunks = [], reader = res.body.getReader();
   let got = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    out.set(value, got); got += value.length;
-    setProgress(got / total, `Reading ${fmtMB(got)} / ${fmtMB(total)}`);
+    chunks.push(value); got += value.length;
+    if (total) setProgress(Math.min(0.99, got / total), `Reading ${fmtMB(got)} / ${fmtMB(total)}`);
+    else setStatus(`Reading ${fmtMB(got)}`);
   }
+  const out = new Uint8Array(got);
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.length; }
   return out.buffer;
 }
 const fmtMB = (b) => `${Math.round(b / 1048576)} MB`;
@@ -886,6 +892,7 @@ function setProgress(p, text) {
   if (text) setStatus(text);
 }
 let fileName = "";
+let forestFailed = false;   // la forêt n'a pas pu être lue : son message reste affiché
 async function loadBuffer(buffer, name) {
   fileName = name;
   const t0 = performance.now(), bytes = buffer.byteLength;
@@ -919,6 +926,7 @@ async function loadDefault() {
     catch { name = "export.ply"; buf = await fetchWithProgress(`data/${name}`); }
     await loadBuffer(buf, name);
   } catch (err) {
+    forestFailed = true;
     setStatus(/^\d+$/.test(err.message) || err instanceof TypeError
       ? "Drop a .ply or .spz file on the image, or use Load."
       : `Could not read this file: ${err.message}`);
@@ -1102,7 +1110,11 @@ renderer.setAnimationLoop((nowMs) => {
   if (k("a", "arrowleft")) camera.position.addScaledVector(right, -v);
   if (keys.has("e")) camera.position.y += v;
   if (keys.has("q")) camera.position.y -= v;
-  if (S.auto) camera.position.addScaledVector(fwd, v * 0.3);
+  if (S.auto) {
+    camera.position.addScaledVector(fwd, v * 0.3);
+    // le travelling ne sort pas de la forêt : passé son bord, on repart du point de départ
+    if (cloud && !sceneBox().expandByScalar(sceneSize() * 0.02).containsPoint(camera.position)) camera.position.set(0, 0, 0);
+  }
   updateLights(dt);
   renderer.render(scene, camera);
   const p = camera.position;

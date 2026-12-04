@@ -507,16 +507,22 @@ function buildPoints(c) {
 async function fetchWithProgress(url) {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`${res.status}`);
+  // la taille annoncée n'est qu'une indication : le serveur peut envoyer le fichier compressé
+  // (GitHub Pages le fait), et elle ne correspond plus aux octets reçus ; on garde donc les morceaux tels quels
   const total = parseInt(res.headers.get("content-length")) || 0;
-  if (!total || !res.body) return res.arrayBuffer();
-  const out = new Uint8Array(total), reader = res.body.getReader();
+  if (!res.body) return res.arrayBuffer();
+  const chunks = [], reader = res.body.getReader();
   let got = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    out.set(value, got); got += value.length;
-    setProgress(got / total, `Reading ${fmtMB(got)} / ${fmtMB(total)}`);
+    chunks.push(value); got += value.length;
+    if (total) setProgress(Math.min(0.99, got / total), `Reading ${fmtMB(got)} / ${fmtMB(total)}`);
+    else setStatus(`Reading ${fmtMB(got)}`);
   }
+  const out = new Uint8Array(got);
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.length; }
   return out.buffer;
 }
 const fmtMB = (b) => `${Math.round(b / 1048576)} MB`;
