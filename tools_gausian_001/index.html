@@ -90,9 +90,9 @@
       <button id="soundBtn" type="button" title="Any sound file · or drop it on the image">Load sound</button>
       <input id="soundInput" type="file" accept="audio/*,.wav,.aif,.aiff,.flac,.mp3,.ogg,.m4a" hidden />
     </div>
-    <div class="row"><label for="sens" title="Low = only the loudest calls give light · high = even faint ones">Sensitivity</label><input id="sens" type="range" min="0" max="1" step="0.01" value="0.5" /></div>
-    <div class="row"><label for="activity" title="Small sparks of light between the big calls · 0 = only the big calls">Activity</label><input id="activity" type="range" min="0" max="1" step="0.01" value="0.6" /></div>
-    <div class="row"><label for="reach" title="How far a sound lights around it, relative to the size of the scene">Reach</label><input id="reach" type="range" min="0.005" max="0.3" step="0.005" value="0.05" /></div>
+    <div class="row"><label for="sens" title="Low = only the loudest calls give light · high = even faint ones">Sensitivity</label><input id="sens" type="range" min="0" max="1" step="0.01" value="0.7" /></div>
+    <div class="row"><label for="activity" title="Small sparks of light between the big calls · 0 = only the big calls">Activity</label><input id="activity" type="range" min="0" max="1" step="0.01" value="0.74" /></div>
+    <div class="row"><label for="reach" title="How far a sound lights around it, relative to the size of the scene">Reach</label><input id="reach" type="range" min="0.005" max="0.3" step="0.005" value="0.115" /></div>
     <div class="row"><label for="distance" title="How far around you the sounds are placed, relative to the size of the scene">Distance</label><input id="distance" type="range" min="0.02" max="0.6" step="0.01" value="0.15" /></div>
     <div class="row">
       <label for="tint" title="Colour of the light the sounds give off · Natural keeps the colours of the file">Colour</label>
@@ -755,6 +755,26 @@ async function loadSound(arrayBuffer, name, url) {
   $("durLabel").textContent = fmt(spec.duration);
   $("soundInfo").textContent = `${name} · ${spec.layout.name} · ${spec.peaks.length.toLocaleString("en")} sounds located`;
   setStatus(cloud ? "" : "Loading the forest…");
+  autoStart();
+}
+// le son part tout seul dès que le son et la forêt sont prêts ; si le navigateur refuse la lecture
+// sans geste, il part au premier clic ou à la première touche
+function autoStart() {
+  if (!spec || !cloud || !audio.paused) return;
+  audio.play().catch(() => {
+    setStatus("Click to listen");
+    const stop = () => {
+      removeEventListener("pointerdown", go, true); removeEventListener("keydown", go, true);
+      setStatus("");
+    };
+    const go = (e) => {
+      if (e.code === "Space") return;                // Espace fait déjà lecture / pause
+      stop();
+      if (audio.paused) audio.play().catch(() => {});
+    };
+    addEventListener("pointerdown", go, true); addEventListener("keydown", go, true);
+    audio.addEventListener("play", stop, { once: true });   // lancé autrement (Espace, ▶) : on n'attend plus
+  });
 }
 async function loadSoundFile(file) {
   if (!file) return;
@@ -889,6 +909,7 @@ async function loadBuffer(buffer, name) {
   groundFlip = null;                             // nouveau fichier : la carte du sol est à refaire
   readState();
   goHome();
+  autoStart();
 }
 // la forêt par défaut : le .spz compressé (publié avec l'outil), sinon le .ply d'origine (gardé en local)
 async function loadDefault() {
